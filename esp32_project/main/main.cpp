@@ -1,13 +1,17 @@
-// Live 24-hour node: Wi-Fi + SNTP -> 1 Hz sampling -> 5-minute records aligned to
-// the wall clock -> ring buffer -> SmallTCN int8 forecast -> CSV on serial.
+// Live 24-hour node, UDP-logging variant.
+// Wi-Fi + SNTP -> 1 Hz sampling -> 5-minute records aligned to the wall clock ->
+// ring buffer -> SmallTCN int8 forecast -> CSV lines sent to the Mac over UDP
+// (and also printed on serial, which no longer needs to be read).
 //
-// Serial output convention:
+// Line convention (same as before):
 //   lines starting with "20" or "timestamp" are CSV data
 //   lines starting with "#" are status messages
 //
-// Needs main/wifi_secrets.h (git-ignored) defining WIFI_SSID and WIFI_PASS.
+// Needs main/wifi_secrets.h (git-ignored) defining:
+//   WIFI_SSID, WIFI_PASS, LOG_HOST (the Mac's IP, e.g. "192.168.0.50"), LOG_PORT (5005)
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include <math.h>
 #include <time.h>
@@ -23,6 +27,7 @@
 #include "esp_netif.h"
 #include "esp_sntp.h"
 #include "nvs_flash.h"
+#include "lwip/sockets.h"
 
 // TensorFlow Lite Micro
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
@@ -31,6 +36,13 @@
 #include "model_data.h"
 
 #include "wifi_secrets.h"
+
+#ifndef LOG_HOST
+#error "Define LOG_HOST (the Mac's IP address) in main/wifi_secrets.h"
+#endif
+#ifndef LOG_PORT
+#error "Define LOG_PORT (e.g. 5005) in main/wifi_secrets.h"
+#endif
 
 // --- Hardware / model configuration ---
 #define SCL 6
@@ -56,10 +68,53 @@ alignas(16) static uint8_t tensor_arena[kTensorArenaSize];
 
 static float ring_buffer[CONTEXT_LEN][N_CH];
 
-// ---------------------------------------------------------------- basics
+// ---------------------------------------------------------------- output (serial + UDP)
+static int s_sock = -1;
+static struct sockaddr_in s_dest;
+
+// Print one line (no trailing newline in `line`) on serial and, once the socket
+// exists, send it to the Mac as one UDP datagram.
+static void emit_line(const char *line) {
+    printf("%s\n", line);
+    if (s_sock >= 0) {
+        char buf[640];
+        int n = snprintf(buf, sizeof(buf), "%s\n", line);
+        if (n > 0 && n < (int)sizeof(buf)) {
+            sendto(s_sock, buf, n, 0, (struct sockaddr *)&s_dest, sizeof(s_dest));
+        }
+    }
+}
+
+static void emitf(const char *fmt, ...) {
+    char line[600];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    emit_line(line);
+}
+
+static void init_udp_logger() {
+    s_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    if (s_sock < 0) {
+        printf("# UDP socket creation failed\n");
+        return;
+    }
+    memset(&s_dest, 0, sizeof(s_dest));
+    s_dest.sin_family = AF_INET;
+    s_dest.sin_port = htons(LOG_PORT);
+    if (inet_pton(AF_INET, LOG_HOST, &s_dest.sin_addr) != 1) {
+        printf("# bad LOG_HOST address\n");
+        close(s_sock);
+        s_sock = -1;
+        return;
+    }
+    emitf("# UDP logging to %s:%d", LOG_HOST, (int)LOG_PORT);
+}
+
 [[noreturn]] static void halt(const char *msg) {
     while (1) {
-        printf("# FATAL: %s\n", msg);
+        emitf("# FATAL: %s", msg);
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
 }
@@ -157,10 +212,12 @@ static esp_err_t veml_read16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t 
 
 // ---------------------------------------------------------------- main task
 static void live_task(void *) {
-    vTaskDelay(pdMS_TO_TICKS(4000));   // let the USB-serial port reattach after reset
-    printf("# === SmallTCN 24-hour live node ===\n");
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    printf("# === SmallTCN 24-hour live node (UDP logging) ===\n");
 
     init_wifi_and_time();
+    init_udp_logger();
+    emitf("# boot: clock synced, logging started");
 
     // ---- 1. I2C ----
     i2c_master_bus_config_t bus_cfg = {};
@@ -173,9 +230,9 @@ static void live_task(void *) {
     i2c_master_bus_handle_t bus_handle;
     if (i2c_new_master_bus(&bus_cfg, &bus_handle) != ESP_OK) halt("i2c_new_master_bus failed");
 
-    printf("# I2C probe: INA226 (0x40) %s, VEML7700 (0x10) %s\n",
-           i2c_master_probe(bus_handle, 0x40, 100) == ESP_OK ? "FOUND" : "NOT FOUND",
-           i2c_master_probe(bus_handle, 0x10, 100) == ESP_OK ? "FOUND" : "NOT FOUND");
+    emitf("# I2C probe: INA226 (0x40) %s, VEML7700 (0x10) %s",
+          i2c_master_probe(bus_handle, 0x40, 100) == ESP_OK ? "FOUND" : "NOT FOUND",
+          i2c_master_probe(bus_handle, 0x10, 100) == ESP_OK ? "FOUND" : "NOT FOUND");
 
     i2c_device_config_t dev_cfg = {};
     dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
@@ -192,8 +249,8 @@ static void live_task(void *) {
     esp_err_t e2 = ina_write16(ina226, 0x05, 5120);
     // VEML7700: gain 1/8, 25 ms integration, power on (1.8432 lux/count).
     esp_err_t e3 = veml_write16(veml7700, 0x00, 0x1300);
-    printf("# sensor config: INA226 %s/%s, VEML7700 %s\n",
-           esp_err_to_name(e1), esp_err_to_name(e2), esp_err_to_name(e3));
+    emitf("# sensor config: INA226 %s/%s, VEML7700 %s",
+          esp_err_to_name(e1), esp_err_to_name(e2), esp_err_to_name(e3));
     if (e1 != ESP_OK || e2 != ESP_OK) halt("INA226 configuration failed");
 
     // ---- 2. Model ----
@@ -237,9 +294,9 @@ static void live_task(void *) {
     const int in_zero = input->params.zero_point;
     const float out_scale = output->params.scale;
     const int out_zero = output->params.zero_point;
-    printf("# arena used %u of %d bytes, free heap %u (min %u)\n",
-           (unsigned)static_interpreter.arena_used_bytes(), kTensorArenaSize,
-           (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
+    emitf("# arena used %u of %d bytes, free heap %u (min %u)",
+          (unsigned)static_interpreter.arena_used_bytes(), kTensorArenaSize,
+          (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
 
     // ---- 3. Record loop, aligned to wall-clock 5-minute boundaries ----
     int buf_idx = 0;
@@ -248,10 +305,10 @@ static void live_task(void *) {
     uint32_t rec_count = 0;
 
     time_t window_end = (time(NULL) / RECORD_SECONDS + 1) * RECORD_SECONDS;
-    printf("# aligning: first (partial, discarded) window ends in %ld s\n",
-           (long)(window_end - time(NULL)));
-    printf("timestamp,mean_v,mean_i_mA,mean_lux,energy_wh,n_ok,"
-           "f05,f10,f15,f20,f25,f30,f35,f40,f45,f50,f55,f60,f65,f70,f75,f80,f85,f90\n");
+    emitf("# aligning: first (partial, discarded) window ends in %ld s",
+          (long)(window_end - time(NULL)));
+    emit_line("timestamp,mean_v,mean_i_mA,mean_lux,energy_wh,n_ok,"
+              "f05,f10,f15,f20,f25,f30,f35,f40,f45,f50,f55,f60,f65,f70,f75,f80,f85,f90");
 
     TickType_t last_wake = xTaskGetTickCount();
 
@@ -321,7 +378,10 @@ static void live_task(void *) {
             if (samples_collected < CONTEXT_LEN) samples_collected++;
         }
 
-        printf("%s,%.3f,%.2f,%.0f,%.5f,%d", ts, mean_v, mean_i, mean_lux, gen_Wh, n_ok);
+        // ---- Build the CSV row ----
+        char row[600];
+        int n = snprintf(row, sizeof(row), "%s,%.3f,%.2f,%.0f,%.5f,%d",
+                         ts, mean_v, mean_i, mean_lux, gen_Wh, n_ok);
 
         // ---- D. Inference (only with a full, gap-free window) ----
         bool forecast_done = false;
@@ -336,28 +396,29 @@ static void live_task(void *) {
                 }
             }
             if (static_interpreter.Invoke() == kTfLiteOk) {
-                for (int h = 0; h < FORECAST_LEN; h++) {
+                for (int h = 0; h < FORECAST_LEN && n < (int)sizeof(row) - 16; h++) {
                     float y_norm = ((int)output->data.int8[h] - out_zero) * out_scale;
                     float y_Wh = (y_norm * NORM_STD + NORM_MEAN) * PANEL_KWP;
                     if (y_Wh < 0) y_Wh = 0;
-                    printf(",%.5f", y_Wh);
+                    n += snprintf(row + n, sizeof(row) - n, ",%.5f", y_Wh);
                 }
-                forecast_done = true;
             } else {
-                printf(",INVOKE_FAILED");
-                forecast_done = true;
+                n += snprintf(row + n, sizeof(row) - n, ",INVOKE_FAILED");
             }
+            forecast_done = true;
         }
         if (!forecast_done) {                 // warm-up / gap: blank forecast fields
-            for (int h = 0; h < FORECAST_LEN; h++) printf(",");
+            for (int h = 0; h < FORECAST_LEN && n < (int)sizeof(row) - 4; h++) {
+                n += snprintf(row + n, sizeof(row) - n, ",");
+            }
         }
-        printf("\n");
+        emit_line(row);
 
-        if (!valid) printf("# record %s skipped for the model (n_ok=%d < %d)\n", ts, n_ok, MIN_VALID_SAMPLES);
+        if (!valid) emitf("# record %s skipped for the model (n_ok=%d < %d)", ts, n_ok, MIN_VALID_SAMPLES);
         rec_count++;
         if (rec_count % 12 == 0) {
-            printf("# heap free %u, min %u\n", (unsigned)esp_get_free_heap_size(),
-                   (unsigned)esp_get_minimum_free_heap_size());
+            emitf("# heap free %u, min %u", (unsigned)esp_get_free_heap_size(),
+                  (unsigned)esp_get_minimum_free_heap_size());
         }
     }
 }
