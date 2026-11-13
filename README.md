@@ -289,6 +289,17 @@ ESP32-C6, at a measured accuracy cost of +4.7% MASE. TTM (a pretrained foundatio
 Erf/GELU throughout) resists int8 structurally across three independent approaches, and -- even in
 float32 -- does not fit on the same hardware without model compression. That is the thesis result.
 
+### Live Physical Node (ESP32-C6)
+
+To validate the deployment outside of historical datasets, a complete live IoT node was built:
+- **Sensors:** INA226 (I2C, 0.1Ω shunt) for solar voltage/current and VEML7700 for ambient lux.
+- **Pipeline:** 1 Hz sampling averaged into 5-minute wall-clock-aligned records.
+- **Synchronization:** Wi-Fi + SNTP for exact local time embedding (sine/cosine).
+- **Logging:** Continuous CSV serial output (`timestamp, mean_v, mean_i, mean_lux, energy_wh, n_ok, f05...f90`).
+- **Operation:** Fully autonomous 24-hour run using a 36-sample ring buffer (3-hour warmup) before triggering the SmallTCN inference.
+
+**Baselines evaluated:** Naive persistence, month×hour climatology, and the live physical node itself.
+
 ## Status
 
 - [x] Dataset pipeline
@@ -300,12 +311,15 @@ float32 -- does not fit on the same hardware without model compression. That is 
 - [x] TTM: full int8, int16x8, and dynamic-range quantization tried and ruled out, each for a
       distinct confirmed reason (see Key findings)
 - [x] TTM: ESP32-C6 deployment attempted; model loads and executes but aborts in the greedy
-      memory planner; linear-planner footprint 2.9 MB (5.7x SRAM). **Does not fit as-is.**
+      memory planner; linear-planner footprint 2.9 MB (5.7x SRAM). Does not fit as-is.
 - [x] Full TTM-on-ESP32 investigation archived in `thesis_artifacts/ttm_esp32/`
+- [x] Hardware benchmark vs published works (TinyHAR-Net)
+- [x] Accuracy comparison vs Zhou et al. 2019 (cloud-side PV forecasting model)
+- [x] Baseline evaluations (naive persistence, month×hour climatology)
+- [x] TEDA-RLS online adaptation evaluated (negative result: residuals are white noise at 5/30 min)
+- [x] Physical IoT node built (ESP32-C6 + INA226 + VEML7700) with live 24-hour CSV logging
 - [ ] TTM model compression experiment (context=26 or reduced d_model) -- the obvious next step
       toward making TTM fit
-- [ ] Hardware benchmark vs published works (TinyHAR-Net)
-- [ ] Accuracy comparison vs published cloud-side PV forecasting models
-- [ ] MQTT network cost and live dashboard (needs solar panel)
+- [ ] MQTT network cost and live dashboard (physical node is logging; MQTT pipeline pending)
 - [ ] Repo cleanup: remove superseded/debug scripts (`export_quantize_tcn.py`,
       `export_quantize_tcn_v2.py`, `torch_to_tflite_tcn.py`, `*_debug.py`, `*.broken`)
