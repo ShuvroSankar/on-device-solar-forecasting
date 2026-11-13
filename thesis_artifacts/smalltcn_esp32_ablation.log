@@ -1,0 +1,107 @@
+--- esp-idf-monitor 1.10.0 on /dev/cu.usbmodem21101 115200
+--- Quit: Ctrl+] | Menu: Ctrl+T | Help: Ctrl+T followed by Ctrl+H
+Executing action: monitor
+Running idf_monitor in directory /Users/shuvrosankar/thesis/esp32_project
+Executing "/Users/shuvrosankar/.espressif/python_env/idf5.3_py3.13_env/bin/python /Users/shuvrosankar/esp/esp-idf/tools/idf_monitor.py -p /dev/cu.usbmodem21101 -b 115200 --toolchain-prefix riscv32-esp-elf- --target esp32c6 --revision 0 --decode-panic backtrace /Users/shuvrosankar/thesis/esp32_project/build/small_tcn_solar_esp32.elf -m '/Users/shuvrosankar/.espressif/python_env/idf5.3_py3.13_env/bin/python' '/Users/shuvrosankar/esp/esp-idf/tools/idf.py' '-p' '/dev/cu.usbmodem21101'"...
+ESP-ROM:esp32c6-20220919
+Build:Sep 19 2022
+rst:0x15 (USB_UART_HPSYS),boot:0x1f (SPI_FAST_FLASH_BOOT)
+Saved PC:0x4080376a
+--- 0x4080376a: rv_utils_wait_for_intr at /Users/shuvrosankar/esp/esp-idf/components/riscv/include/riscv/rv_utils.h:55(inlined by) esp_cpu_wait_for_intr at /Users/shuvrosankar/esp/esp-idf/components/esp_hw_support/cpu.c:62
+SPIWP:0xee
+mode:DIO, clock div:2
+load:0x40875720,len:0x1804
+load:0x4086c110,len:0xe2c
+load:0x4086e610,len:0x2e5c
+entry 0x4086c11a
+[0;32mI (23) boot: ESP-IDF v5.3.1 2nd stage bootloader[0m
+[0;32mI (23) boot: compile time Oct  6 2026 01:58:34[0m
+[0;32mI (24) boot: chip revision: v0.0[0m
+[0;32mI (26) boot.esp32c6: SPI Speed      : 80MHz[0m
+[0;32mI (31) boot.esp32c6: SPI Mode       : DIO[0m
+[0;32mI (35) boot.esp32c6: SPI Flash Size : 2MB[0m
+[0;32mI (40) boot: Enabling RNG early entropy source...[0m
+[0;32mI (45) boot: Partition Table:[0m
+[0;32mI (49) boot: ## Label            Usage          Type ST Offset   Length[0m
+[0;32mI (56) boot:  0 nvs              WiFi data        01 02 00009000 00006000[0m
+[0;32mI (64) boot:  1 phy_init         RF data          01 01 0000f000 00001000[0m
+[0;32mI (71) boot:  2 factory          factory app      00 00 00010000 00100000[0m
+[0;32mI (79) boot: End of partition table[0m
+[0;32mI (83) esp_image: segment 0: paddr=00010020 vaddr=42028020 size=263c0h (156608) map[0m
+[0;32mI (124) esp_image: segment 1: paddr=000363e8 vaddr=40800000 size=01c30h (  7216) load[0m
+[0;32mI (126) esp_image: segment 2: paddr=00038020 vaddr=42000020 size=27508h (161032) map[0m
+[0;32mI (163) esp_image: segment 3: paddr=0005f530 vaddr=40801c30 size=0a5a0h ( 42400) load[0m
+[0;32mI (176) boot: Loaded app from partition at offset 0x10000[0m
+[0;32mI (177) boot: Disabling RNG early entropy source...[0m
+[0;32mI (189) cpu_start: Unicore app[0m
+[0;32mI (198) cpu_start: Pro cpu start user code[0m
+[0;32mI (198) cpu_start: cpu freq: 160000000 Hz[0m
+[0;32mI (198) app_init: Application information:[0m
+[0;32mI (201) app_init: Project name:     small_tcn_solar_esp32[0m
+[0;32mI (207) app_init: App version:      1322bed-dirty[0m
+[0;32mI (212) app_init: Compile time:     Oct  8 2026 13:04:00[0m
+[0;32mI (218) app_init: ELF file SHA256:  0e6e7fb62...[0m
+[0;32mI (224) app_init: ESP-IDF:          v5.3.1[0m
+[0;32mI (228) efuse_init: Min chip rev:     v0.0[0m
+[0;32mI (233) efuse_init: Max chip rev:     v0.99 [0m
+[0;32mI (238) efuse_init: Chip rev:         v0.0[0m
+[0;32mI (243) heap_init: Initializing. RAM available for dynamic allocation:[0m
+[0;32mI (250) heap_init: At 40839450 len 000431C0 (268 KiB): RAM[0m
+[0;32mI (256) heap_init: At 4087C610 len 00002F54 (11 KiB): RAM[0m
+[0;32mI (262) heap_init: At 50000000 len 00003FE8 (15 KiB): RTCRAM[0m
+[0;32mI (270) spi_flash: detected chip: generic[0m
+[0;32mI (273) spi_flash: flash io: dio[0m
+[0;33mW (277) spi_flash: Detected size(4096k) larger than the size in the binary image header(2048k). Using the size in the binary image header.[0m
+[0;32mI (291) sleep: Configure to isolate all GPIO pins in sleep state[0m
+[0;32mI (297) sleep: Enable automatic switching of GPIO sleep configuration[0m
+[0;32mI (304) coexist: coex firmware version: 4482466[0m
+[0;32mI (310) coexist: coexist rom version 5b8dcfa[0m
+[0;32mI (315) main_task: Started on CPU0[0m
+[0;32mI (315) main_task: Calling app_main()[0m
+
+=== SmallTCN solar model on ESP32-C6 (TFLite Micro) ===
+
+Model loaded OK (schema version 3)
+Tensors allocated. Arena used: 37164 / 180224 bytes
+Input:  dims=3, bytes=180, type=9
+Output: dims=2, bytes=18, type=9
+
+--- DEBUG: kTestInput as embedded in firmware ---
+-107, -91, -31, -38, -107, -107, -90, -31, -38, -107, -107, -89, -31, -38, -107, -107, -88, -30, -38, -107, -107, -87, -30, -38, -107, -107, -85, -30, -38, -107, -107, -84, -30, -38, -107, -107, -83, -30, -38, -107, -107, -82, -30, -38, -107, -107, -81, -30, -38, -107, -107, -80, -30, -38, -107, -107, -79, -30, -39, -107, -107, -78, -30, -39, -107, -107, -77, -30, -39, -107, -107, -76, -30, -39, -107, -107, -75, -30, -39, -107, -107, -74, -30, -39, -107, -107, -73, -30, -39, -107, -107, -71, -30, -39, -107, -107, -70, -30, -39, -107, -107, -69, -31, -39, -107, -107, -68, -31, -39, -107, -107, -67, -31, -39, -107, -107, -66, -31, -39, -107, -107, -65, -32, -39, -107, -107, -64, -32, -39, -107, -107, -63, -32, -39, -107, -107, -62, -33, -39, -107, -107, -61, -33, -39, -107, -107, -60, -33, -39, -107, -107, -59, -34, -39, -107, -107, -58, -34, -39, -107, -107, -57, -35, -39, -107, -107, -56, -35, -39, -107, -107, -55, -36, -39, -107, -107, -54, -36, -39, -107, 
+
+--- DEBUG: input tensor after copy (should be identical to above) ---
+-107, -91, -31, -38, -107, -107, -90, -31, -38, -107, -107, -89, -31, -38, -107, -107, -88, -30, -38, -107, -107, -87, -30, -38, -107, -107, -85, -30, -38, -107, -107, -84, -30, -38, -107, -107, -83, -30, -38, -107, -107, -82, -30, -38, -107, -107, -81, -30, -38, -107, -107, -80, -30, -38, -107, -107, -79, -30, -39, -107, -107, -78, -30, -39, -107, -107, -77, -30, -39, -107, -107, -76, -30, -39, -107, -107, -75, -30, -39, -107, -107, -74, -30, -39, -107, -107, -73, -30, -39, -107, -107, -71, -30, -39, -107, -107, -70, -30, -39, -107, -107, -69, -31, -39, -107, -107, -68, -31, -39, -107, -107, -67, -31, -39, -107, -107, -66, -31, -39, -107, -107, -65, -32, -39, -107, -107, -64, -32, -39, -107, -107, -63, -32, -39, -107, -107, -62, -33, -39, -107, -107, -61, -33, -39, -107, -107, -60, -33, -39, -107, -107, -59, -34, -39, -107, -107, -58, -34, -39, -107, -107, -57, -35, -39, -107, -107, -56, -35, -39, -107, -107, -55, -36, -39, -107, -107, -54, -36, -39, -107, 
+
+--- Timing ---
+Average inference time over 20 runs: 97.774 ms
+Inferences/sec: 10.23
+
+--- DEBUG: intermediate tensor check (idx=85) ---
+GetTensor requires all tensors to be preserved
+ERROR: interpreter->GetTensor(85) returned null -- index out of range for this graph? Re-check the tensor list printed by prepare_esp32_deployment_debug.py.
+
+--- Output check (last run) ---
+  [ 0] actual=-124  expected=-126  diff=2
+  [ 1] actual=-124  expected=-127  diff=3
+  [ 2] actual=-122  expected=-126  diff=4
+  [ 3] actual=-118  expected=-126  diff=8
+  [ 4] actual=-113  expected=-126  diff=13
+  [ 5] actual=-111  expected=-126  diff=15
+  [ 6] actual=-106  expected=-126  diff=20
+  [ 7] actual=-105  expected=-126  diff=21
+  [ 8] actual=-101  expected=-126  diff=25
+  [ 9] actual= -98  expected=-126  diff=28
+  [10] actual= -97  expected=-126  diff=29
+  [11] actual= -95  expected=-126  diff=31
+  [12] actual= -94  expected=-125  diff=31
+  [13] actual= -94  expected=-126  diff=32
+  [14] actual= -94  expected=-126  diff=32
+  [15] actual= -91  expected=-125  diff=34
+  [16] actual= -90  expected=-126  diff=36
+  [17] actual= -90  expected=-125  diff=35
+
+Max abs diff (int8 quantization units): 36
+Exact match: NO (small diffs are usually fine -- different int8 kernel implementations can round slightly differently; large diffs would indicate a real problem)
+
+=== Done ===
+

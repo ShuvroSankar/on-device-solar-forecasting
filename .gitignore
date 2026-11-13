@@ -1,8 +1,8 @@
 # macOS
 .DS_Store
 
-# ESP-IDF build artifacts and downloaded components
-esp32_project/build/
+# ESP-IDF build artifacts
+**/build/
 esp32_project/managed_components/
 esp32_project/components/
 esp32_project/sdkconfig
@@ -14,16 +14,24 @@ venv/
 __pycache__/
 *.pyc
 
-# Large datasets and derived data (regenerable from raw)
+# Large datasets
 dataset/
 processed/
-
-# Model export binaries (large; regenerable from checkpoints)
 exports/
-
-# Obsolete
 preprocess_ukpv.py.broken
+
+# Live hardware logs (ONLY in the root directory)
+/run*.csv
+/run*_status.log
+/logger.out
+/CSV
+/residuals.csv
+
+# Backups
 *.bak
 *.bak[0-9]
 *.bak_*
 *.old
+
+# Secrets
+esp32_project/main/wifi_secrets.h

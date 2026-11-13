@@ -1,0 +1,282 @@
+// Live 24-Hour firmware: Wi-Fi + SNTP -> 1Hz averaging -> ring buffer -> SmallTCN -> CSV
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include <sys/time.h>
+#include <algorithm>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/i2c_master.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_sntp.h"
+
+// TensorFlow Lite Micro
+#include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
+#include "tensorflow/lite/micro/micro_interpreter.h"
+#include "tensorflow/lite/schema/schema_generated.h"
+#include "model_data.h"
+
+// --- Wi-Fi Credentials ---
+#define WIFI_SSID "6 Star Home"
+#define WIFI_PASS "11223344" // 
+
+// --- Hardware Config ---
+#define SCL 6
+#define SDA 7
+
+#define PANEL_KWP   0.0004f      // 0.4 W panel, in kWp
+#define NORM_MEAN   8.908711f    // SmallTCN train-fit stats
+#define NORM_STD    15.765120f
+
+#define CONTEXT_LEN  36
+#define FORECAST_LEN 18
+#define N_CH         5
+
+#define ARENA_SIZE (176 * 1024)
+#define SAMPLES_PER_RECORD 300  // 1 sample/sec * 300 sec = 5 mins
+
+constexpr int kTensorArenaSize = ARENA_SIZE;
+alignas(16) static uint8_t tensor_arena[kTensorArenaSize];
+
+static float ring_buffer[CONTEXT_LEN][N_CH];
+
+// ---------------------------------------------------------------- Wi-Fi & Time
+static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
+    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        esp_wifi_connect();
+    }
+}
+
+static void init_wifi_and_time() {
+    esp_netif_init();
+    esp_event_loop_create_default();
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_wifi_init(&cfg);
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL);
+    
+    wifi_config_t wifi_config = {};
+    strcpy((char*)wifi_config.sta.ssid, WIFI_SSID);
+    strcpy((char*)wifi_config.sta.password, WIFI_PASS);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
+    esp_wifi_start();
+    printf("Connecting to Wi-Fi...\n");
+
+    sntp_setoperatingmode(SNTP_OPMODE_POLL);
+    sntp_setservername(0, "pool.ntp.org");
+    sntp_init();
+    
+    // Dhaka Time: UTC+6
+    setenv("TZ", "<+06>-6", 1); 
+    tzset();
+
+    printf("Waiting for SNTP sync...\n");
+    time_t now = 0;
+    struct tm timeinfo = {0};
+    while (timeinfo.tm_year < (2026 - 1900)) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        time(&now);
+        localtime_r(&now, &timeinfo);
+        printf(".");
+    }
+    printf("\nTime synced: %s", asctime(&timeinfo));
+}
+
+// ---------------------------------------------------------------- I2C Helpers
+[[noreturn]] static void halt(const char *msg) {
+    while (1) {
+        printf("FATAL: %s\n", msg);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
+static esp_err_t ina_write16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t val) {
+    uint8_t buf[3] = {reg, (uint8_t)(val >> 8), (uint8_t)(val & 0xFF)};
+    return i2c_master_transmit(dev, buf, 3, 100);
+}
+static esp_err_t ina_read16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t *val) {
+    uint8_t buf[2] = {0, 0};
+    esp_err_t err = i2c_master_transmit_receive(dev, &reg, 1, buf, 2, 100);
+    if (err == ESP_OK) *val = ((uint16_t)buf[0] << 8) | buf[1];
+    return err;
+}
+
+static esp_err_t veml_write16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t val) {
+    uint8_t buf[3] = {reg, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
+    return i2c_master_transmit(dev, buf, 3, 100);
+}
+static esp_err_t veml_read16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t *val) {
+    uint8_t buf[2] = {0, 0};
+    esp_err_t err = i2c_master_transmit_receive(dev, &reg, 1, buf, 2, 100);
+    if (err == ESP_OK) *val = ((uint16_t)buf[1] << 8) | buf[0];
+    return err;
+}
+
+// ---------------------------------------------------------------- Main Task
+static void live_task(void *) {
+    vTaskDelay(pdMS_TO_TICKS(2000)); 
+    printf("\n=== SmallTCN 24-Hour Live Node ===\n");
+
+    init_wifi_and_time();
+
+    // ---- 1. I2C ----
+    i2c_master_bus_config_t bus_cfg = {};
+    bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+    bus_cfg.i2c_port = I2C_NUM_0;
+    bus_cfg.scl_io_num = (gpio_num_t)SCL;
+    bus_cfg.sda_io_num = (gpio_num_t)SDA;
+    bus_cfg.glitch_ignore_cnt = 7;
+    bus_cfg.flags.enable_internal_pullup = true;
+    i2c_master_bus_handle_t bus_handle;
+    if (i2c_new_master_bus(&bus_cfg, &bus_handle) != ESP_OK) halt("i2c_new_master_bus failed");
+
+    i2c_device_config_t dev_cfg = {};
+    dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    dev_cfg.scl_speed_hz = 100000;
+
+    i2c_master_dev_handle_t ina226, veml7700;
+    dev_cfg.device_address = 0x40;
+    if (i2c_master_bus_add_device(bus_handle, &dev_cfg, &ina226) != ESP_OK) halt("add INA226 failed");
+    dev_cfg.device_address = 0x10;
+    if (i2c_master_bus_add_device(bus_handle, &dev_cfg, &veml7700) != ESP_OK) halt("add VEML7700 failed");
+
+    // INA226: 16x averaging (0x4527), calibration 5120
+    ina_write16(ina226, 0x00, 0x4527);
+    ina_write16(ina226, 0x05, 5120);
+    
+    // VEML7700: gain 1/8, 25ms integration, power on
+    veml_write16(veml7700, 0x00, 0x1300);
+
+    // ---- 2. Model ----
+    const tflite::Model *model = tflite::GetModel(g_model_data);
+    if (model->version() != 3) halt("model schema version mismatch");
+
+    static tflite::MicroMutableOpResolver<24> resolver;
+    resolver.AddConv2D();
+    resolver.AddFullyConnected();
+    resolver.AddAdd();
+    resolver.AddSub();
+    resolver.AddMul();
+    resolver.AddReshape();
+    resolver.AddPad();
+    resolver.AddPadV2();
+    resolver.AddStridedSlice();
+    resolver.AddSlice();
+    resolver.AddExpandDims();
+    resolver.AddSqueeze();
+    resolver.AddTranspose();
+    resolver.AddConcatenation();
+    resolver.AddRelu();
+    resolver.AddQuantize();
+    resolver.AddDequantize();
+    resolver.AddMean();
+
+    static tflite::MicroInterpreter static_interpreter(
+        model, resolver, tensor_arena, kTensorArenaSize,
+        nullptr, nullptr, /*preserve_all_tensors=*/true);
+
+    if (static_interpreter.AllocateTensors() != kTfLiteOk) {
+        halt("AllocateTensors() failed");
+    }
+
+    TfLiteTensor *input = static_interpreter.input(0);
+    TfLiteTensor *output = static_interpreter.output(0);
+    const float in_scale = input->params.scale;
+    const int in_zero = input->params.zero_point;
+    const float out_scale = output->params.scale;
+    const int out_zero = output->params.zero_point;
+
+    int buf_idx = 0;
+    int samples_collected = 0;
+
+    printf("timestamp,mean_v,mean_i,mean_lux,energy_wh,f05,f10,f15,f20,f25,f30,f35,f40,f45,f50,f55,f60,f65,f70,f75,f80,f85,f90\n");
+
+    while (1) {
+        float sum_v = 0, sum_i = 0, sum_lux = 0;
+        
+        // ---- A. 1Hz sampling for 5 minutes ----
+        for (int i = 0; i < SAMPLES_PER_RECORD; i++) {
+            uint16_t bus_v_raw = 0, current_raw = 0, lux_raw = 0;
+            ina_read16(ina226, 0x02, &bus_v_raw);
+            ina_read16(ina226, 0x04, &current_raw);
+            veml_read16(veml7700, 0x04, &lux_raw);
+            
+            sum_v += bus_v_raw * 0.00125f;
+            sum_i += (int16_t)current_raw * 0.01f;
+            sum_lux += lux_raw * 1.8432f;
+            
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+
+        float mean_v = sum_v / SAMPLES_PER_RECORD;
+        float mean_i = sum_i / SAMPLES_PER_RECORD;
+        float mean_lux = sum_lux / SAMPLES_PER_RECORD;
+        
+        float power_W = fmaxf(0.0f, mean_v * (mean_i / 1000.0f));
+        float gen_Wh = power_W * (5.0f / 60.0f);
+        float gen_norm = (gen_Wh / PANEL_KWP - NORM_MEAN) / NORM_STD;
+
+        // ---- B. Time features ----
+        time_t now = time(NULL);
+        struct tm timeinfo;
+        localtime_r(&now, &timeinfo);
+        char time_str[30];
+        strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", &timeinfo);
+
+        float hour = timeinfo.tm_hour + timeinfo.tm_min / 60.0f;
+        float hour_rad = (hour / 24.0f) * 2.0f * (float)M_PI;
+        int doy = timeinfo.tm_yday + 1;
+        float doy_rad = ((float)doy / 365.0f) * 2.0f * (float)M_PI;
+
+        // ---- C. Ring buffer ----
+        ring_buffer[buf_idx][0] = gen_norm;
+        ring_buffer[buf_idx][1] = sinf(hour_rad);
+        ring_buffer[buf_idx][2] = cosf(hour_rad);
+        ring_buffer[buf_idx][3] = sinf(doy_rad);
+        ring_buffer[buf_idx][4] = cosf(doy_rad);
+        buf_idx = (buf_idx + 1) % CONTEXT_LEN;
+        if (samples_collected < CONTEXT_LEN) samples_collected++;
+
+        // Print CSV base
+        printf("%s,%.3f,%.2f,%.0f,%.5f", time_str, mean_v, mean_i, mean_lux, gen_Wh);
+
+        // ---- D. Inference ----
+        if (samples_collected == CONTEXT_LEN) {
+            for (int i = 0; i < CONTEXT_LEN; i++) {
+                int idx = (buf_idx + i) % CONTEXT_LEN; 
+                for (int c = 0; c < N_CH; c++) {
+                    int q = (int)roundf(ring_buffer[idx][c] / in_scale) + in_zero;
+                    if (q > 127) q = 127;
+                    else if (q < -128) q = -128;
+                    input->data.int8[i * N_CH + c] = (int8_t)q;
+                }
+            }
+
+            if (static_interpreter.Invoke() == kTfLiteOk) {
+                for (int h = 0; h < FORECAST_LEN; h++) {
+                    float y_norm = ((int)output->data.int8[h] - out_zero) * out_scale;
+                    float y_Wh = (y_norm * NORM_STD + NORM_MEAN) * PANEL_KWP;
+                    if (y_Wh < 0) y_Wh = 0;
+                    printf(",%.5f", y_Wh);
+                }
+            } else {
+                printf(",INVOKE_FAILED");
+            }
+        } else {
+            for (int h = 0; h < FORECAST_LEN; h++) printf(",0");
+        }
+        printf("\n");
+    }
+}
+
+extern "C" void app_main(void) {
+    xTaskCreate(live_task, "live", 16 * 1024, nullptr, 5, nullptr);
+}

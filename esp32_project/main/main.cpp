@@ -1,197 +1,367 @@
-// DEBUG VARIANT -- adds a read + printf of one intermediate tensor
-// (kIntermediateTensorIndex / kIntermediateExpected from test_vector.h)
-// so we can localize where int8 divergence first appears in the graph,
-// rather than only seeing it at the final output. Original main.cpp is
-// untouched -- fall back to it any time by rebuilding with that file
-// instead of this one (update CMakeLists.txt's SRCS accordingly).
+// Live 24-hour node: Wi-Fi + SNTP -> 1 Hz sampling -> 5-minute records aligned to
+// the wall clock -> ring buffer -> SmallTCN int8 forecast -> CSV on serial.
+//
+// Serial output convention:
+//   lines starting with "20" or "timestamp" are CSV data
+//   lines starting with "#" are status messages
+//
+// Needs main/wifi_secrets.h (git-ignored) defining WIFI_SSID and WIFI_PASS.
 
-#include <cstdio>
-
-#include "esp_timer.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include <sys/time.h>
+#include <algorithm>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "driver/i2c_master.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_sntp.h"
+#include "nvs_flash.h"
 
+// TensorFlow Lite Micro
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
 #include "tensorflow/lite/micro/micro_interpreter.h"
-#include "tensorflow/lite/micro/micro_log.h"
 #include "tensorflow/lite/schema/schema_generated.h"
-
 #include "model_data.h"
-#include "test_vector.h"
 
-namespace {
-// Arena size: your STM32 build needed ~16.4 KB of activations. TFLite Micro
-// typically needs somewhat more overhead than ST's runtime for the same
-// graph (its own interpreter bookkeeping, tensor metadata, etc). Starting
-// generous since ESP32-C6 has plenty of RAM (512 KB) -- if AllocateTensors()
-// fails, this is the first thing to increase; if it succeeds, check
-// interpreter->arena_used_bytes() afterward and shrink this to match with
-// some headroom, for an honest "actual RAM used" number in your thesis.
-constexpr int kTensorArenaSize = 176 * 1024;
-alignas(16) uint8_t tensor_arena[kTensorArenaSize];
-}  // namespace
+#include "wifi_secrets.h"
+
+// --- Hardware / model configuration ---
+#define SCL 6
+#define SDA 7
+
+#define PANEL_KWP   0.0004f      // 0.4 W panel, in kWp
+#define NORM_MEAN   8.908711f    // SmallTCN train-fit stats (from checkpoint)
+#define NORM_STD    15.765120f
+
+#define CONTEXT_LEN  36
+#define FORECAST_LEN 18
+#define N_CH         5
+
+#define ARENA_SIZE (176 * 1024)
+
+#define RECORD_SECONDS     300   // 5-minute records
+// A record needs at least this many valid INA226 samples (90 % of 300), otherwise
+// it is treated as a gap: logged, but not fed to the model, and the buffer resets.
+#define MIN_VALID_SAMPLES  270
+
+constexpr int kTensorArenaSize = ARENA_SIZE;
+alignas(16) static uint8_t tensor_arena[kTensorArenaSize];
+
+static float ring_buffer[CONTEXT_LEN][N_CH];
+
+// ---------------------------------------------------------------- basics
+[[noreturn]] static void halt(const char *msg) {
+    while (1) {
+        printf("# FATAL: %s\n", msg);
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
+// ---------------------------------------------------------------- Wi-Fi & time
+static volatile bool s_sntp_started = false;
+
+static void net_event_handler(void *, esp_event_base_t base, int32_t id, void *data) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        auto *d = (wifi_event_sta_disconnected_t *)data;
+        printf("# wifi disconnected (reason %d), retrying\n", (int)d->reason);
+        esp_wifi_connect();
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        printf("# wifi connected, got IP\n");
+        if (!s_sntp_started) {
+            esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
+            esp_sntp_setservername(0, "pool.ntp.org");
+            esp_sntp_init();
+            s_sntp_started = true;
+        }
+    }
+}
+
+static void init_wifi_and_time() {
+    esp_err_t r = nvs_flash_init();
+    if (r == ESP_ERR_NVS_NO_FREE_PAGES || r == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        r = nvs_flash_init();
+    }
+    if (r != ESP_OK) halt("nvs_flash_init failed");
+
+    if (esp_netif_init() != ESP_OK) halt("esp_netif_init failed");
+    if (esp_event_loop_create_default() != ESP_OK) halt("event loop creation failed");
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    if (esp_wifi_init(&cfg) != ESP_OK) halt("esp_wifi_init failed");
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &net_event_handler, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &net_event_handler, NULL);
+
+    wifi_config_t wifi_config = {};
+    strncpy((char *)wifi_config.sta.ssid, WIFI_SSID, sizeof(wifi_config.sta.ssid) - 1);
+    strncpy((char *)wifi_config.sta.password, WIFI_PASS, sizeof(wifi_config.sta.password) - 1);
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
+    if (esp_wifi_start() != ESP_OK) halt("esp_wifi_start failed");
+    printf("# connecting to Wi-Fi...\n");
+
+    // Dhaka = UTC+6. A 6 h offset is a multiple of 300 s, so local 5-minute
+    // boundaries coincide with epoch multiples of 300.
+    setenv("TZ", "<+06>-6", 1);
+    tzset();
+
+    printf("# waiting for SNTP sync (max 120 s)...\n");
+    for (int i = 0; i < 60; i++) {
+        time_t t = time(NULL);
+        if (t > 1767225600) {   // 2026-01-01 00:00:00 UTC: clock has been set
+            struct tm tmv = {};
+            localtime_r(&t, &tmv);
+            char buf[32];
+            strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
+            printf("# time synced: %s (Dhaka)\n", buf);
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+    halt("Wi-Fi/SNTP failed: check SSID, password, 2.4 GHz network, internet access");
+}
+
+// ---------------------------------------------------------------- I2C helpers
+// INA226: big-endian on the wire.
+static esp_err_t ina_write16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t val) {
+    uint8_t buf[3] = {reg, (uint8_t)(val >> 8), (uint8_t)(val & 0xFF)};
+    return i2c_master_transmit(dev, buf, 3, 100);
+}
+static esp_err_t ina_read16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t *val) {
+    uint8_t buf[2] = {0, 0};
+    esp_err_t err = i2c_master_transmit_receive(dev, &reg, 1, buf, 2, 100);
+    if (err == ESP_OK) *val = ((uint16_t)buf[0] << 8) | buf[1];
+    return err;
+}
+// VEML7700: little-endian (low byte first).
+static esp_err_t veml_write16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t val) {
+    uint8_t buf[3] = {reg, (uint8_t)(val & 0xFF), (uint8_t)(val >> 8)};
+    return i2c_master_transmit(dev, buf, 3, 100);
+}
+static esp_err_t veml_read16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t *val) {
+    uint8_t buf[2] = {0, 0};
+    esp_err_t err = i2c_master_transmit_receive(dev, &reg, 1, buf, 2, 100);
+    if (err == ESP_OK) *val = ((uint16_t)buf[1] << 8) | buf[0];
+    return err;
+}
+
+// ---------------------------------------------------------------- main task
+static void live_task(void *) {
+    vTaskDelay(pdMS_TO_TICKS(4000));   // let the USB-serial port reattach after reset
+    printf("# === SmallTCN 24-hour live node ===\n");
+
+    init_wifi_and_time();
+
+    // ---- 1. I2C ----
+    i2c_master_bus_config_t bus_cfg = {};
+    bus_cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+    bus_cfg.i2c_port = I2C_NUM_0;
+    bus_cfg.scl_io_num = (gpio_num_t)SCL;
+    bus_cfg.sda_io_num = (gpio_num_t)SDA;
+    bus_cfg.glitch_ignore_cnt = 7;
+    bus_cfg.flags.enable_internal_pullup = true;
+    i2c_master_bus_handle_t bus_handle;
+    if (i2c_new_master_bus(&bus_cfg, &bus_handle) != ESP_OK) halt("i2c_new_master_bus failed");
+
+    printf("# I2C probe: INA226 (0x40) %s, VEML7700 (0x10) %s\n",
+           i2c_master_probe(bus_handle, 0x40, 100) == ESP_OK ? "FOUND" : "NOT FOUND",
+           i2c_master_probe(bus_handle, 0x10, 100) == ESP_OK ? "FOUND" : "NOT FOUND");
+
+    i2c_device_config_t dev_cfg = {};
+    dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    dev_cfg.scl_speed_hz = 100000;
+
+    i2c_master_dev_handle_t ina226, veml7700;
+    dev_cfg.device_address = 0x40;
+    if (i2c_master_bus_add_device(bus_handle, &dev_cfg, &ina226) != ESP_OK) halt("add INA226 failed");
+    dev_cfg.device_address = 0x10;
+    if (i2c_master_bus_add_device(bus_handle, &dev_cfg, &veml7700) != ESP_OK) halt("add VEML7700 failed");
+
+    // INA226: 16x averaging (0x4527), calibration 5120 (10 uA/LSB, 0.1 ohm shunt).
+    esp_err_t e1 = ina_write16(ina226, 0x00, 0x4527);
+    esp_err_t e2 = ina_write16(ina226, 0x05, 5120);
+    // VEML7700: gain 1/8, 25 ms integration, power on (1.8432 lux/count).
+    esp_err_t e3 = veml_write16(veml7700, 0x00, 0x1300);
+    printf("# sensor config: INA226 %s/%s, VEML7700 %s\n",
+           esp_err_to_name(e1), esp_err_to_name(e2), esp_err_to_name(e3));
+    if (e1 != ESP_OK || e2 != ESP_OK) halt("INA226 configuration failed");
+
+    // ---- 2. Model ----
+    const tflite::Model *model = tflite::GetModel(g_model_data);
+    if (model->version() != 3) halt("model schema version mismatch");
+
+    static tflite::MicroMutableOpResolver<24> resolver;
+    resolver.AddConv2D();
+    resolver.AddFullyConnected();
+    resolver.AddAdd();
+    resolver.AddSub();
+    resolver.AddMul();
+    resolver.AddReshape();
+    resolver.AddPad();
+    resolver.AddPadV2();
+    resolver.AddStridedSlice();
+    resolver.AddSlice();
+    resolver.AddExpandDims();
+    resolver.AddSqueeze();
+    resolver.AddTranspose();
+    resolver.AddConcatenation();
+    resolver.AddRelu();
+    resolver.AddQuantize();
+    resolver.AddDequantize();
+    resolver.AddMean();
+
+    static tflite::MicroInterpreter static_interpreter(
+        model, resolver, tensor_arena, kTensorArenaSize,
+        nullptr, nullptr, /*preserve_all_tensors=*/true);
+
+    if (static_interpreter.AllocateTensors() != kTfLiteOk) halt("AllocateTensors() failed");
+
+    TfLiteTensor *input = static_interpreter.input(0);
+    TfLiteTensor *output = static_interpreter.output(0);
+    if (input->type != kTfLiteInt8 || input->bytes != (size_t)(CONTEXT_LEN * N_CH))
+        halt("unexpected input tensor type/size");
+    if (output->type != kTfLiteInt8 || output->bytes < (size_t)FORECAST_LEN)
+        halt("unexpected output tensor type/size");
+
+    const float in_scale = input->params.scale;
+    const int in_zero = input->params.zero_point;
+    const float out_scale = output->params.scale;
+    const int out_zero = output->params.zero_point;
+    printf("# arena used %u of %d bytes, free heap %u (min %u)\n",
+           (unsigned)static_interpreter.arena_used_bytes(), kTensorArenaSize,
+           (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
+
+    // ---- 3. Record loop, aligned to wall-clock 5-minute boundaries ----
+    int buf_idx = 0;
+    int samples_collected = 0;
+    time_t prev_record_t = 0;       // end time of the previous valid record
+    uint32_t rec_count = 0;
+
+    time_t window_end = (time(NULL) / RECORD_SECONDS + 1) * RECORD_SECONDS;
+    printf("# aligning: first (partial, discarded) window ends in %ld s\n",
+           (long)(window_end - time(NULL)));
+    printf("timestamp,mean_v,mean_i_mA,mean_lux,energy_wh,n_ok,"
+           "f05,f10,f15,f20,f25,f30,f35,f40,f45,f50,f55,f60,f65,f70,f75,f80,f85,f90\n");
+
+    TickType_t last_wake = xTaskGetTickCount();
+
+    while (1) {
+        // ---- A. 1 Hz sampling until the window ends ----
+        float sum_v = 0, sum_i = 0, sum_p = 0, sum_lux = 0;
+        int n_ok = 0, n_lux = 0;
+        while (time(NULL) < window_end) {
+            uint16_t bv = 0, ci = 0, lx = 0;
+            esp_err_t rv = ina_read16(ina226, 0x02, &bv);
+            esp_err_t ri = ina_read16(ina226, 0x04, &ci);
+            if (rv == ESP_OK && ri == ESP_OK) {
+                float v = bv * 0.00125f;                  // 1.25 mV/LSB
+                float i_mA = (int16_t)ci * 0.01f;         // 10 uA/LSB
+                sum_v += v;
+                sum_i += i_mA;
+                sum_p += fmaxf(0.0f, v * i_mA / 1000.0f); // per-sample power, W
+                n_ok++;
+            }
+            if (veml_read16(veml7700, 0x04, &lx) == ESP_OK) {
+                sum_lux += lx * 1.8432f;
+                n_lux++;
+            }
+            vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1000));
+        }
+
+        time_t rec_t = window_end;
+        window_end += RECORD_SECONDS;
+        time_t now_t = time(NULL);
+        if (now_t >= window_end) {   // clock jumped or we fell far behind: re-align
+            window_end = (now_t / RECORD_SECONDS + 1) * RECORD_SECONDS;
+        }
+
+        float mean_v = n_ok ? sum_v / n_ok : 0.0f;
+        float mean_i = n_ok ? sum_i / n_ok : 0.0f;
+        float mean_p = n_ok ? sum_p / n_ok : 0.0f;
+        float mean_lux = n_lux ? sum_lux / n_lux : 0.0f;
+        float gen_Wh = mean_p * (RECORD_SECONDS / 3600.0f);
+        float gen_norm = (gen_Wh / PANEL_KWP - NORM_MEAN) / NORM_STD;
+
+        bool valid = (n_ok >= MIN_VALID_SAMPLES);
+        bool contiguous = (prev_record_t != 0) && (rec_t - prev_record_t == RECORD_SECONDS);
+        if (!valid || !contiguous) {     // never form a window across a gap
+            samples_collected = 0;
+            buf_idx = 0;
+        }
+        prev_record_t = valid ? rec_t : 0;
+
+        struct tm ti = {};
+        localtime_r(&rec_t, &ti);
+        char ts[24];
+        strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &ti);
+
+        if (valid) {
+            float hour = ti.tm_hour + ti.tm_min / 60.0f;
+            float hour_rad = (hour / 24.0f) * 2.0f * (float)M_PI;
+            int doy = ti.tm_yday + 1;
+            // CHECK: must match _doy_sin_cos() in solar_data_pipeline.py (365 vs 365.25).
+            float doy_rad = ((float)doy / 365.0f) * 2.0f * (float)M_PI;
+
+            ring_buffer[buf_idx][0] = gen_norm;
+            ring_buffer[buf_idx][1] = sinf(hour_rad);
+            ring_buffer[buf_idx][2] = cosf(hour_rad);
+            ring_buffer[buf_idx][3] = sinf(doy_rad);
+            ring_buffer[buf_idx][4] = cosf(doy_rad);
+            buf_idx = (buf_idx + 1) % CONTEXT_LEN;
+            if (samples_collected < CONTEXT_LEN) samples_collected++;
+        }
+
+        printf("%s,%.3f,%.2f,%.0f,%.5f,%d", ts, mean_v, mean_i, mean_lux, gen_Wh, n_ok);
+
+        // ---- D. Inference (only with a full, gap-free window) ----
+        bool forecast_done = false;
+        if (valid && samples_collected == CONTEXT_LEN) {
+            for (int i = 0; i < CONTEXT_LEN; i++) {
+                int idx = (buf_idx + i) % CONTEXT_LEN;   // oldest -> newest
+                for (int c = 0; c < N_CH; c++) {
+                    int q = (int)roundf(ring_buffer[idx][c] / in_scale) + in_zero;
+                    if (q > 127) q = 127;
+                    else if (q < -128) q = -128;
+                    input->data.int8[i * N_CH + c] = (int8_t)q;
+                }
+            }
+            if (static_interpreter.Invoke() == kTfLiteOk) {
+                for (int h = 0; h < FORECAST_LEN; h++) {
+                    float y_norm = ((int)output->data.int8[h] - out_zero) * out_scale;
+                    float y_Wh = (y_norm * NORM_STD + NORM_MEAN) * PANEL_KWP;
+                    if (y_Wh < 0) y_Wh = 0;
+                    printf(",%.5f", y_Wh);
+                }
+                forecast_done = true;
+            } else {
+                printf(",INVOKE_FAILED");
+                forecast_done = true;
+            }
+        }
+        if (!forecast_done) {                 // warm-up / gap: blank forecast fields
+            for (int h = 0; h < FORECAST_LEN; h++) printf(",");
+        }
+        printf("\n");
+
+        if (!valid) printf("# record %s skipped for the model (n_ok=%d < %d)\n", ts, n_ok, MIN_VALID_SAMPLES);
+        rec_count++;
+        if (rec_count % 12 == 0) {
+            printf("# heap free %u, min %u\n", (unsigned)esp_get_free_heap_size(),
+                   (unsigned)esp_get_minimum_free_heap_size());
+        }
+    }
+}
 
 extern "C" void app_main(void) {
-  printf("\n=== SmallTCN solar model on ESP32-C6 (TFLite Micro) ===\n\n");
-
-  const tflite::Model* model = tflite::GetModel(g_model_data);
-  if (model->version() != TFLITE_SCHEMA_VERSION) {
-    printf("ERROR: Model schema version %lu != supported version %d\n",
-           model->version(), TFLITE_SCHEMA_VERSION);
-    return;
-  }
-  printf("Model loaded OK (schema version %lu)\n", model->version());
-
-  // MicroMutableOpResolver (not AllOpsResolver, which was removed from
-  // recent TFLite Micro versions) -- register exactly the ops this model
-  // uses. Known from the STM32 analyze report's op table: Pad,
-  // StridedSlice, Reshape, ExpandDims, Conv2D, Add, FullyConnected,
-  // Gather. Relu/Quantize/Dequantize added defensively in case they
-  // aren't fully fused into the surrounding ops on this runtime.
-  static tflite::MicroMutableOpResolver<11> resolver;
-  resolver.AddPad();
-  resolver.AddStridedSlice();
-  resolver.AddReshape();
-  resolver.AddExpandDims();
-  resolver.AddConv2D();
-  resolver.AddAdd();
-  resolver.AddFullyConnected();
-  resolver.AddGather();
-  resolver.AddRelu();
-  resolver.AddQuantize();
-  resolver.AddDequantize();
-
-  static tflite::MicroInterpreter static_interpreter(
-    model, resolver, tensor_arena, kTensorArenaSize,
-    /*resource_variables=*/nullptr, /*profiler=*/nullptr,
-    /*preserve_all_tensors=*/true);
-  tflite::MicroInterpreter* interpreter = &static_interpreter;
-
-  TfLiteStatus allocate_status = interpreter->AllocateTensors();
-  if (allocate_status != kTfLiteOk) {
-    printf("ERROR: AllocateTensors() failed. Try increasing kTensorArenaSize "
-           "(currently %d bytes).\n", kTensorArenaSize);
-    return;
-  }
-  printf("Tensors allocated. Arena used: %d / %d bytes\n",
-         (int)interpreter->arena_used_bytes(), kTensorArenaSize);
-
-  TfLiteTensor* input = interpreter->input(0);
-  TfLiteTensor* output = interpreter->output(0);
-
-  printf("Input:  dims=%d, bytes=%d, type=%d\n", input->dims->size,
-         (int)input->bytes, input->type);
-  printf("Output: dims=%d, bytes=%d, type=%d\n", output->dims->size,
-         (int)output->bytes, output->type);
-
-  // Load the REAL preprocessed+quantized test vector (from test_vector.h,
-  // generated by prepare_esp32_deployment.py from an actual test-split
-  // window -- not random data).
-  if ((int)input->bytes != kTestInputContextLength * kTestInputChannels) {
-    printf("ERROR: test vector size (%d) doesn't match model input size (%d)\n",
-           kTestInputContextLength * kTestInputChannels, (int)input->bytes);
-    return;
-  }
-
-  printf("\n--- DEBUG: kTestInput as embedded in firmware ---\n");
-  for (int i = 0; i < input->bytes; i++) {
-    printf("%d, ", (int)kTestInput[i]);
-  }
-  printf("\n");
-
-  for (int i = 0; i < input->bytes; i++) {
-    input->data.int8[i] = kTestInput[i];
-  }
-
-  printf("\n--- DEBUG: input tensor after copy (should be identical to above) ---\n");
-  for (int i = 0; i < input->bytes; i++) {
-    printf("%d, ", (int)input->data.int8[i]);
-  }
-  printf("\n");
-
-  // Run inference multiple times and average -- a single sample can be
-  // noisy (cache effects, etc); this matches the spirit of your STM32
-  // "duration ... by sample" measurement over multiple runs.
-  constexpr int kNumRuns = 20;
-  int64_t total_us = 0;
-  for (int run = 0; run < kNumRuns; run++) {
-    int64_t start_us = esp_timer_get_time();
-    TfLiteStatus invoke_status = interpreter->Invoke();
-    int64_t end_us = esp_timer_get_time();
-    if (invoke_status != kTfLiteOk) {
-      printf("ERROR: Invoke() failed on run %d\n", run);
-      return;
-    }
-    total_us += (end_us - start_us);
-  }
-  double avg_ms = (total_us / (double)kNumRuns) / 1000.0;
-
-  printf("\n--- Timing ---\n");
-  printf("Average inference time over %d runs: %.3f ms\n", kNumRuns, avg_ms);
-  printf("Inferences/sec: %.2f\n", 1000.0 / avg_ms);
-
-  // DEBUG: intermediate checkpoint using TfLiteEvalTensor
-  printf("\n--- DEBUG: intermediate tensor check (idx=%d) ---\n", kIntermediateTensorIndex);
-  TfLiteEvalTensor* mid_tensor = interpreter->GetTensor(kIntermediateTensorIndex);
-  if (mid_tensor == nullptr) {
-    printf("ERROR: interpreter->GetTensor(%d) returned null -- index out of range "
-           "for this graph? Re-check the tensor list printed by "
-           "prepare_esp32_deployment_debug.py.\n", kIntermediateTensorIndex);
-  } else {
-    int mid_actual_len = 1;
-    for (int d = 0; d < mid_tensor->dims->size; d++) {
-      mid_actual_len *= mid_tensor->dims->data[d];
-    }
-
-    if (mid_actual_len != kIntermediateLen) {
-      printf("ERROR: intermediate tensor size on device (%d) != expected (%d) "
-             "-- wrong tensor index, or shape mismatch vs. host reference.\n",
-             mid_actual_len, kIntermediateLen);
-    } else {
-      int mid_max_abs_diff = 0;
-      bool mid_all_match = true;
-      for (int i = 0; i < kIntermediateLen; i++) {
-        int actual = mid_tensor->data.int8[i];
-        int expected = kIntermediateExpected[i];
-        int diff = actual - expected;
-        if (diff < 0) diff = -diff;
-        if (diff > mid_max_abs_diff) mid_max_abs_diff = diff;
-        if (actual != expected) mid_all_match = false;
-      }
-      printf("Intermediate max abs diff: %d (n=%d values)\n", mid_max_abs_diff, kIntermediateLen);
-      printf("Intermediate exact match: %s\n", mid_all_match ? "YES" : "NO");
-      
-      // Print the first handful of values
-      printf("First values -- actual: ");
-      for (int i = 0; i < kIntermediateLen && i < 12; i++) printf("%d, ", (int)mid_tensor->data.int8[i]);
-      printf("\nFirst values -- expected: ");
-      for (int i = 0; i < kIntermediateLen && i < 12; i++) printf("%d, ", (int)kIntermediateExpected[i]);
-      printf("\n");
-    }
-  }
-
-  printf("\n--- Output check (last run) ---\n");
-  bool all_match = true;
-  int max_abs_diff = 0;
-  for (int i = 0; i < kTestOutputLength; i++) {
-    int actual = output->data.int8[i];
-    int expected = kExpectedOutput[i];
-    int diff = actual - expected;
-    if (diff < 0) diff = -diff;
-    if (diff > max_abs_diff) max_abs_diff = diff;
-    if (actual != expected) all_match = false;
-    printf("  [%2d] actual=%4d  expected=%4d  diff=%d\n", i, actual, expected, actual - expected);
-  }
-  printf("\nMax abs diff (int8 quantization units): %d\n", max_abs_diff);
-  printf("Exact match: %s\n", all_match ? "YES" : "NO (small diffs are usually fine -- "
-                                           "different int8 kernel implementations "
-                                           "can round slightly differently; large "
-                                           "diffs would indicate a real problem)");
-
-  printf("\n=== Done ===\n");
-
-  // Keep the task alive so output stays visible on the monitor.
-  while (true) {
-    vTaskDelay(pdMS_TO_TICKS(10000));
-  }
+    xTaskCreate(live_task, "live", 16 * 1024, nullptr, 5, nullptr);
 }
