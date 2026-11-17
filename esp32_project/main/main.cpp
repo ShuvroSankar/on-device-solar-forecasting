@@ -1,14 +1,35 @@
-// Live 24-hour node, UDP-logging variant.
-// Wi-Fi + SNTP -> 1 Hz sampling -> 5-minute records aligned to the wall clock ->
-// ring buffer -> SmallTCN int8 forecast -> CSV lines sent to the Mac over UDP
-// (and also printed on serial, which no longer needs to be read).
+// Live 24-hour node, UDP-logging variant, v3.
 //
-// Line convention (same as before):
-//   lines starting with "20" or "timestamp" are CSV data
-//   lines starting with "#" are status messages
+// Changes from v2 (the sampling, model and forecast code are untouched):
 //
-// Needs main/wifi_secrets.h (git-ignored) defining:
-//   WIFI_SSID, WIFI_PASS, LOG_HOST (the Mac's IP, e.g. "192.168.0.50"), LOG_PORT (5005)
+//   1. INA226 reads are retried. Attempt 1 is the same combined
+//      transmit+receive as before. If it fails, attempts 2 and 3 use a split
+//      transmit / 10 ms pause / receive (the workaround reported for unexpected
+//      NACKs with i2c_master_transmit_receive on ESP-IDF 5.3.1).
+//   2. When an INA226 read fails, the firmware immediately probes address 0x40,
+//      and if that fails, scans 0x41..0x4F. This tells us whether the chip
+//      stops answering (power/wiring), answers at a different address
+//      (floating A0/A1 pins), or just glitches on the read.
+//   3. Delivery: the last 96 CSV rows (8 hours) are kept in RAM and one of them
+//      is re-sent every 20 s, cycling. The receiver ignores duplicates, so any
+//      outage shorter than ~8 hours is filled in afterwards.
+//
+// CSV columns (35): timestamp,mean_v,mean_i_mA,mean_lux,energy_wh,n_ok,
+//   f05..f90 (18 forecasts, blank during warm-up/gaps),
+//   i_to,i_nack,i_oth   INA226 first-attempt failures by type
+//                       (nack = ESP_ERR_INVALID_STATE, which IDF 5.3 uses for a NACK)
+//   v_to,v_nack,v_oth   VEML7700 failures by type (no retries on the VEML7700)
+//   i_rec               INA226 reads that failed first but succeeded on a retry
+//   i_lost              INA226 reads that failed all three attempts
+//   i_pok               after a failure, the INA226 still acknowledged 0x40
+//   i_pbad              after a failure, 0x40 did not acknowledge
+//   i_alt               ...and the chip answered at a different address (0x41-0x4F)
+// Counts are per I2C call; the INA226 makes two calls per sample.
+//
+// Line convention: lines starting with "20" or "timestamp" are CSV data,
+// lines starting with "#" are status messages.
+//
+// Needs main/wifi_secrets.h defining WIFI_SSID, WIFI_PASS, LOG_HOST, LOG_PORT.
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -59,30 +80,48 @@
 #define ARENA_SIZE (176 * 1024)
 
 #define RECORD_SECONDS     300   // 5-minute records
-// A record needs at least this many valid INA226 samples (90 % of 300), otherwise
+// A record needs at least this many valid INA226 samples (50 % of 300), otherwise
 // it is treated as a gap: logged, but not fed to the model, and the buffer resets.
-#define MIN_VALID_SAMPLES  270
+#define MIN_VALID_SAMPLES  150
+
+// --- UDP carousel ---
+#define RING_ROWS        96      // 96 rows x 5 min = 8 hours
+#define ROW_MAX          320
+#define CAROUSEL_PERIOD_S 20     // re-send one stored row every 20 s
 
 constexpr int kTensorArenaSize = ARENA_SIZE;
 alignas(16) static uint8_t tensor_arena[kTensorArenaSize];
 
 static float ring_buffer[CONTEXT_LEN][N_CH];
 
+static const char *CSV_HEADER =
+    "timestamp,mean_v,mean_i_mA,mean_lux,energy_wh,n_ok,"
+    "f05,f10,f15,f20,f25,f30,f35,f40,f45,f50,f55,f60,f65,f70,f75,f80,f85,f90,"
+    "i_to,i_nack,i_oth,v_to,v_nack,v_oth,i_rec,i_lost,i_pok,i_pbad,i_alt";
+
 // ---------------------------------------------------------------- output (serial + UDP)
 static int s_sock = -1;
 static struct sockaddr_in s_dest;
 
-// Print one line (no trailing newline in `line`) on serial and, once the socket
-// exists, send it to the Mac as one UDP datagram.
+static char row_ring[RING_ROWS][ROW_MAX];
+static int ring_count = 0;     // rows stored (max RING_ROWS)
+static int ring_write = 0;     // next slot to write
+static int car_idx = 0;        // carousel read pointer
+
+// Send one line over UDP only (adds the newline).
+static void udp_send_raw(const char *line) {
+    if (s_sock < 0) return;
+    char buf[ROW_MAX + 8];
+    int n = snprintf(buf, sizeof(buf), "%s\n", line);
+    if (n > 0 && n < (int)sizeof(buf)) {
+        sendto(s_sock, buf, n, 0, (struct sockaddr *)&s_dest, sizeof(s_dest));
+    }
+}
+
+// Print one line on serial and send it over UDP.
 static void emit_line(const char *line) {
     printf("%s\n", line);
-    if (s_sock >= 0) {
-        char buf[640];
-        int n = snprintf(buf, sizeof(buf), "%s\n", line);
-        if (n > 0 && n < (int)sizeof(buf)) {
-            sendto(s_sock, buf, n, 0, (struct sockaddr *)&s_dest, sizeof(s_dest));
-        }
-    }
+    udp_send_raw(line);
 }
 
 static void emitf(const char *fmt, ...) {
@@ -92,6 +131,24 @@ static void emitf(const char *fmt, ...) {
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     emit_line(line);
+}
+
+// A finished CSV row: print it, send it, and keep it for the carousel.
+static void emit_row(const char *row) {
+    emit_line(row);
+    strncpy(row_ring[ring_write], row, ROW_MAX - 1);
+    row_ring[ring_write][ROW_MAX - 1] = '\0';
+    ring_write = (ring_write + 1) % RING_ROWS;
+    if (ring_count < RING_ROWS) ring_count++;
+}
+
+// Re-send one stored row (and the header at the start of each pass).
+static void carousel_send_one() {
+    if (ring_count == 0) return;
+    if (car_idx >= ring_count) car_idx = 0;
+    if (car_idx == 0) udp_send_raw(CSV_HEADER);
+    udp_send_raw(row_ring[car_idx]);
+    car_idx++;
 }
 
 static void init_udp_logger() {
@@ -116,6 +173,21 @@ static void init_udp_logger() {
     while (1) {
         emitf("# FATAL: %s", msg);
         vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
+static const char *reset_reason_name(esp_reset_reason_t r) {
+    switch (r) {
+        case ESP_RST_POWERON:   return "POWERON (power applied)";
+        case ESP_RST_EXT:       return "EXT (reset pin)";
+        case ESP_RST_SW:        return "SW (esp_restart)";
+        case ESP_RST_PANIC:     return "PANIC (crash)";
+        case ESP_RST_INT_WDT:   return "INT_WDT (watchdog)";
+        case ESP_RST_TASK_WDT:  return "TASK_WDT (watchdog)";
+        case ESP_RST_WDT:       return "WDT (watchdog)";
+        case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+        case ESP_RST_BROWNOUT:  return "BROWNOUT (supply dipped)";
+        default:                return "OTHER (see code in esp_system.h, esp_reset_reason_t)";
     }
 }
 
@@ -210,14 +282,80 @@ static esp_err_t veml_read16(i2c_master_dev_handle_t dev, uint8_t reg, uint16_t 
     return err;
 }
 
+// Failure bookkeeping for one record (300 s).
+struct InaStats {
+    int to = 0, nack = 0, oth = 0;   // first-attempt failures by type
+    int rec = 0, lost = 0;           // recovered by a retry / lost after 3 attempts
+    int pok = 0, pbad = 0, alt = 0;  // address probe after a failure
+    esp_err_t last_oth = ESP_OK;
+    int last_alt_addr = 0;
+};
+
+// Classify an I2C result: timeout, NACK (ESP_ERR_INVALID_STATE on IDF 5.3, or
+// ESP_FAIL), or other. Remembers the most recent "other" code.
+static void classify(esp_err_t e, int &to, int &nack, int &oth, esp_err_t &last_oth) {
+    if (e == ESP_OK) return;
+    if (e == ESP_ERR_TIMEOUT) {
+        to++;
+    } else if (e == ESP_ERR_INVALID_STATE || e == ESP_FAIL) {
+        nack++;
+    } else {
+        oth++;
+        last_oth = e;
+    }
+}
+
+// Read an INA226 register with retries and failure diagnostics.
+static esp_err_t ina_read16_robust(i2c_master_bus_handle_t bus, i2c_master_dev_handle_t dev,
+                                   uint8_t reg, uint16_t *val, InaStats &st) {
+    esp_err_t e = ina_read16(dev, reg, val);        // attempt 1: combined, as in v2
+    if (e == ESP_OK) return ESP_OK;
+
+    classify(e, st.to, st.nack, st.oth, st.last_oth);
+
+    // Diagnostic: does the INA226 still answer its own address right now?
+    if (i2c_master_probe(bus, 0x40, 20) == ESP_OK) {
+        st.pok++;
+    } else {
+        st.pbad++;
+        for (int a = 0x41; a <= 0x4F; a++) {
+            if (i2c_master_probe(bus, a, 20) == ESP_OK) {
+                st.alt++;
+                st.last_alt_addr = a;
+                break;
+            }
+        }
+    }
+
+    // Attempts 2 and 3: split transmit / pause / receive.
+    for (int attempt = 2; attempt <= 3; attempt++) {
+        e = i2c_master_transmit(dev, &reg, 1, 100);
+        if (e == ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            uint8_t buf[2] = {0, 0};
+            e = i2c_master_receive(dev, buf, 2, 100);
+            if (e == ESP_OK) {
+                *val = ((uint16_t)buf[0] << 8) | buf[1];
+                st.rec++;
+                return ESP_OK;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    st.lost++;
+    return e;
+}
+
 // ---------------------------------------------------------------- main task
 static void live_task(void *) {
     vTaskDelay(pdMS_TO_TICKS(2000));
-    printf("# === SmallTCN 24-hour live node (UDP logging) ===\n");
+    printf("# === SmallTCN 24-hour live node v3 (UDP logging, retries, carousel) ===\n");
 
     init_wifi_and_time();
     init_udp_logger();
-    emitf("# boot: clock synced, logging started");
+    esp_reset_reason_t rr = esp_reset_reason();
+    emitf("# reset reason: %s, code %d", reset_reason_name(rr), (int)rr);
+    emitf("# boot: clock synced, logging started (min valid samples %d)", MIN_VALID_SAMPLES);
 
     // ---- 1. I2C ----
     i2c_master_bus_config_t bus_cfg = {};
@@ -303,12 +441,12 @@ static void live_task(void *) {
     int samples_collected = 0;
     time_t prev_record_t = 0;       // end time of the previous valid record
     uint32_t rec_count = 0;
+    uint32_t tick = 0;              // seconds since start, for the carousel
 
     time_t window_end = (time(NULL) / RECORD_SECONDS + 1) * RECORD_SECONDS;
     emitf("# aligning: first (partial, discarded) window ends in %ld s",
           (long)(window_end - time(NULL)));
-    emit_line("timestamp,mean_v,mean_i_mA,mean_lux,energy_wh,n_ok,"
-              "f05,f10,f15,f20,f25,f30,f35,f40,f45,f50,f55,f60,f65,f70,f75,f80,f85,f90");
+    emit_line(CSV_HEADER);
 
     TickType_t last_wake = xTaskGetTickCount();
 
@@ -316,10 +454,17 @@ static void live_task(void *) {
         // ---- A. 1 Hz sampling until the window ends ----
         float sum_v = 0, sum_i = 0, sum_p = 0, sum_lux = 0;
         int n_ok = 0, n_lux = 0;
+        InaStats st;
+        int v_to = 0, v_nack = 0, v_oth = 0;     // VEML7700 failure counts this record
+        esp_err_t last_oth_v = ESP_OK;
+
         while (time(NULL) < window_end) {
             uint16_t bv = 0, ci = 0, lx = 0;
-            esp_err_t rv = ina_read16(ina226, 0x02, &bv);
-            esp_err_t ri = ina_read16(ina226, 0x04, &ci);
+            esp_err_t rv = ina_read16_robust(bus_handle, ina226, 0x02, &bv, st);
+            esp_err_t ri = ina_read16_robust(bus_handle, ina226, 0x04, &ci, st);
+            esp_err_t rl = veml_read16(veml7700, 0x04, &lx);
+            classify(rl, v_to, v_nack, v_oth, last_oth_v);
+
             if (rv == ESP_OK && ri == ESP_OK) {
                 float v = bv * 0.00125f;                  // 1.25 mV/LSB
                 float i_mA = (int16_t)ci * 0.01f;         // 10 uA/LSB
@@ -328,10 +473,14 @@ static void live_task(void *) {
                 sum_p += fmaxf(0.0f, v * i_mA / 1000.0f); // per-sample power, W
                 n_ok++;
             }
-            if (veml_read16(veml7700, 0x04, &lx) == ESP_OK) {
+            if (rl == ESP_OK) {
                 sum_lux += lx * 1.8432f;
                 n_lux++;
             }
+
+            tick++;
+            if (tick % CAROUSEL_PERIOD_S == 0) carousel_send_one();
+
             vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1000));
         }
 
@@ -403,7 +552,11 @@ static void live_task(void *) {
                     n += snprintf(row + n, sizeof(row) - n, ",%.5f", y_Wh);
                 }
             } else {
+                // keep the column count constant: one marker, then blanks
                 n += snprintf(row + n, sizeof(row) - n, ",INVOKE_FAILED");
+                for (int h = 1; h < FORECAST_LEN && n < (int)sizeof(row) - 4; h++) {
+                    n += snprintf(row + n, sizeof(row) - n, ",");
+                }
             }
             forecast_done = true;
         }
@@ -412,8 +565,14 @@ static void live_task(void *) {
                 n += snprintf(row + n, sizeof(row) - n, ",");
             }
         }
-        emit_line(row);
+        // I2C failure counts for this record
+        snprintf(row + n, sizeof(row) - n, ",%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                 st.to, st.nack, st.oth, v_to, v_nack, v_oth,
+                 st.rec, st.lost, st.pok, st.pbad, st.alt);
+        emit_row(row);
 
+        if (st.last_oth != ESP_OK) emitf("# %s INA226 other-error code: %s", ts, esp_err_to_name(st.last_oth));
+        if (st.alt > 0) emitf("# %s INA226 answered at 0x%02X while 0x40 failed (%d times)", ts, st.last_alt_addr, st.alt);
         if (!valid) emitf("# record %s skipped for the model (n_ok=%d < %d)", ts, n_ok, MIN_VALID_SAMPLES);
         rec_count++;
         if (rec_count % 12 == 0) {
