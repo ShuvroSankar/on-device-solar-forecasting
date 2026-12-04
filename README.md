@@ -74,7 +74,7 @@ within a single `Invoke()` -- a lifetime-tracking bug triggered by TTM's 1600-te
 TTM fits only because the greedy planner's lifetime-based buffer reuse compresses the 2.9 MB
 worst-case footprint down to 160 KB.
 
-**four quantization approaches were tried, all three ruled out:**
+**three quantization approaches were tried, all three ruled out (plus one abandoned -oiqt/-cind path):**
 
 - *Full int8* (`TFLITE_BUILTINS_INT8`) converts but crashes on 100% of 200 real test-split windows
   with `tflite/kernels/div.cc:242 data[i] != 0` at the same five DIV nodes, regardless of input

@@ -86,7 +86,7 @@ plainly in the thesis:
 The same quantization trade is right or wrong depending on **starting
 footprint and application**. TinyHAR-Net already fits at float32 on a
 512 KB part; quantizing it saves flash nobody needs and costs accuracy.
-SmallTCN does not fit at float32 without pushing the runtime budget;
+SmallTCN requires int8 for latency (84.8 ms vs 18.2 ms) and to bypass the ST Edge AI toolchain bug, not because it does not fit in memory.;
 quantizing it is essential and the accuracy cost is acceptable.
 
 This is a real engineering lesson, not a hedge.

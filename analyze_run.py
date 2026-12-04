@@ -155,7 +155,7 @@ def main():
     print(out.round(6).to_string(index=False))
     tot_m = (out.MAE_model_Wh * out.n).sum() / out.n.sum()
     tot_p = (out.MAE_persist_Wh * out.n).sum() / out.n.sum()
-    print(f"\noverall MASE vs persistence: {tot_m / tot_p:.3f}   "
+    print(f"\noverall MASE (vs same-window persistence): {tot_m / tot_p:.3f}   "
           f"(below 1.0 beats persistence; the UK test set gave 0.808 for fp32, 0.846 for int8)")
 
 

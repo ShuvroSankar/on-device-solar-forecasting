@@ -80,7 +80,7 @@ Notes:
 |---|---|---|
 | Clock / core | 180 MHz, Cortex-M4 (with FPU) | 160 MHz, RISC-V, no SIMD, **no hardware FPU** (see §5.5) |
 | Inference time | **18.2 ms** (54.95 inf/s) | **97.7 ms** (10.23 inf/s) |
-| Cycles per MAC (derived) | 2.43 | ≈ 11.6 (using ST's MAC count for both) |
+| Cycles per MAC (derived) | 2.07 | ≈ 9.9 (using ST's MAC count for both) |
 | Model weights in flash | **41,708 B (40.7 KiB)**, −73.1% vs float | model file embedded: 102,536 B (flatbuffer incl. graph metadata) |
 | Total AI flash (runtime + weights) | 78,386 B (76.5 KiB) | not separable; app image is 366,240 B including ESP-IDF |
 | Working RAM | activations 16,768 B (16.4 KiB); AI total 26,296 B | tensor arena **147,836 B (144.4 KiB)** ⚠ see caveat |
@@ -242,7 +242,7 @@ MAPE %, daylight-only (y_true > 1 Wh). Persistence = last observed generation. C
 
 - [x] **Evaluate the int8 model on the full test set (MASE/MAE)** and compare with fp32. Done: int8 MASE 0.846 vs fp32 0.808 (+0.038, +4.7%). Full-test-set daylight cosine vs fp32: 0.971. See §5.3.
 - [x] ESP32 buffer-reuse ablation. Flipped `preserve_all_tensors` to `false` with arena unchanged. Result: buffer reuse reproduces the original 36-int8-unit output drift exactly — confirmed as the cause of the incorrect output. Arena shrinks from 147,836 B to 37,164 B with reuse enabled (−75%) but output is wrong. The 144 KiB used footprint (§5.1) is a confirmed requirement for correctness, not an upper bound. Log: `thesis_artifacts/smalltcn_esp32_ablation.log`.
-- [x] Fine-tune **TTM** on the solar data, compress it, and deploy it. Done: fine-tuned, exported, converted, and attempted on ESP32-C6 hardware. TTM does not fit — four quantization approaches ruled out, and the float32 model is blocked by the planner fault and the ≈2.9 MB linear footprint (§5.5–5.6). No further deployment work planned against TTM-on-ESP32-C6 unless scope changes.
+- [x] Fine-tune **TTM** on the solar data, compress it, and deploy it. Done: fine-tuned, exported, converted, and attempted on ESP32-C6 hardware. TTM does not fit — three quantization approaches (plus one abandoned path) ruled out, and the float32 model is blocked by the planner fault and the ≈2.9 MB linear footprint (§5.5–5.6). No further deployment work planned against TTM-on-ESP32-C6 unless scope changes.
 - [x] Hardware comparison table vs TinyHAR-Net (both on STM32F446RE). Full comparison in
       `thesis_artifacts/hardware_comparison_tinyhar.md`. SmallTCN: 40.7 KiB flash (int8),
       18.2 ms, 16.4 KiB RAM. TinyHAR-Net: 43.78–51.30 KiB flash (float32), 41.31–51.57 ms,
