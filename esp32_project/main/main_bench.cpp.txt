@@ -234,7 +234,7 @@ static void live_task(void *) {
         float hour = timeinfo.tm_hour + timeinfo.tm_min / 60.0f;
         float hour_rad = (hour / 24.0f) * 2.0f * (float)M_PI;
         int doy = timeinfo.tm_yday + 1;
-        float doy_rad = ((float)doy / 365.0f) * 2.0f * (float)M_PI;
+        float doy_rad = ((float)doy / 365.25f) * 2.0f * (float)M_PI;
 
         // ---- C. Ring buffer ----
         ring_buffer[buf_idx][0] = gen_norm;

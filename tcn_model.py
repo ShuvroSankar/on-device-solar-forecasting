@@ -9,7 +9,7 @@ being a compressed foundation model.
 Usage:
     from tcn_model import SmallTCN
     model = SmallTCN(context_length=128, forecast_length=96)          # 1 channel (original)
-    model = SmallTCN(context_length=36, forecast_length=18, in_channels=3)  # solar w/ time features
+    model = SmallTCN(context_length=36, forecast_length=18, in_channels=5)  # solar w/ time features
     out = model(x)  # x: (batch, context_length, in_channels)
 """
 
@@ -63,7 +63,7 @@ class SmallTCN(nn.Module):
 
     in_channels: number of features per timestep. Default 1 (raw value
     only, matches the original REFIT/load-data setup). The solar variant
-    uses in_channels=3 ([generation, sin(hour), cos(hour)]) -- note this
+    uses in_channels=5 ([generation, sin(hour), cos(hour)]) -- note this
     changes parameter count slightly (only the first conv layer's input
     dim grows), which should be reported explicitly in hardware benchmarks
     since it's a deliberate deviation from the original REFIT baseline.

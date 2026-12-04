@@ -17,7 +17,7 @@ Usage:
     from solar_data_pipeline import load_solar_split, make_windows_multi_site
 
     site_data = load_solar_split("./processed/train")
-    X, y = make_windows_multi_site(site_data, context_length=36, forecast_length=18, stride=6)
+    X, y, cap = make_windows_multi_site(site_data, context_length=36, forecast_length=18, stride=6)
 """
 
 import glob

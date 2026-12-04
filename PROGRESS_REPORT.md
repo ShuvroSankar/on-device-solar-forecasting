@@ -2,7 +2,7 @@
 
 **Student:** Shuvro Sankar Sen (ID 25-93776-2), AIUB
 **Supervisor:** Dr. Rajarshi Roy Chowdhury
-**Repo:** `<paste GitHub URL here>`
+**Repo:** `https://github.com/ShuvroSankar/on-device-solar-forecasting`
 **Covers:** dataset pipeline → SmallTCN training → int8 deployment on STM32F446RE and ESP32-C6 → TTM investigation
 
 ---
@@ -117,7 +117,7 @@ The deployed int8 model was evaluated on the full test set (969,445 windows, 279
 | RMSE | 22.25 Wh | 22.84 Wh | +0.59 Wh |
 | sMAPE (daylight only) | 44.77% | 47.06% | +2.29 pp |
 
-Daylight-only cosine similarity between int8 and fp32 predictions: **0.971**, computed on the 538,069 test windows with actual generation > 1 Wh. The all-windows cosine (0.745) is dominated by numerical noise on near-zero night-time vectors and is not a meaningful figure.
+Daylight-only cosine similarity between int8 and fp32 predictions: **0.971**, computed on the 538,069 test windows with maximum over the 18 forecast steps > 1 Wh. The all-windows cosine (0.745) is dominated by numerical noise on near-zero night-time vectors and is not a meaningful figure.
 
 **Correction to an earlier claim.** An earlier host-only check on 20 real windows reported "cosine 0.998, normalized MAE 0.025 vs. the fp32 model". The full-test-set daylight number is 0.971 (MAE 2.74 Wh vs. fp32 predictions). The 20-window estimate was too small a sample to estimate the tail of the quantization-error distribution, and overstated fidelity. The full-test-set numbers above are the ones to cite.
 

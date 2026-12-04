@@ -135,7 +135,7 @@ preprocess_ukpv.py                       filter / clean / split the dataset (3 s
 data_pipeline.py                         REFIT pipeline + Normalizer (reused)
 solar_data_pipeline.py                   multi-site solar windowing, capacity loading
 tcn_model.py                             SmallTCN (configurable input channels)
-train_tcn.py                             original REFIT training (proxy baseline)
+(removed legacy)                             original REFIT training (proxy baseline)
 train_solar_tcn.py                       solar training (current model)
 torch_to_tflite_tcn_manual_dilation.py   PyTorch -> Keras port, dilation rewritten as shifted
                                           1x1 convs, parity-checked -> int8 TFLite (final, SmallTCN)
@@ -174,13 +174,13 @@ quant_debug_erf.py                       TF QuantizationDebugger run -- confirms
                                           failure is pervasive, not a single fixable node
 
 # TTM ESP32-C6 deployment investigation (see thesis_artifacts/ttm_esp32/)
-main_ttm.cpp                             TTM firmware: two-input handling, de-norm, timing loop
+esp32_project/main/main_ttm.cpp                             TTM firmware: two-input handling, de-norm, timing loop
 list_ttm_ops.py                          op-set audit for the TFLite graph
 prepare_esp32_deployment_ttm.py          model + test vector as C arrays for TTM firmware
 
 thesis_artifacts/ttm_esp32/              Full TTM-on-ESP32 investigation archive
   REPORT.md                                detailed technical write-up
-  main_ttm.cpp                             TTM firmware source
+  esp32_project/main/main_ttm.cpp                             TTM firmware source
   model_data.cc.snapshot                   TTM model as embedded C array (469,696 bytes)
   patched_kernels/                         all kernel modifications (7 files + resolver header)
   ttm_ge.log, ttm_steps.log, ttm_data.log  on-device boot traces with debug instrumentation
@@ -298,7 +298,7 @@ To validate the deployment outside of historical datasets, a complete live IoT n
 - **Logging:** Continuous CSV serial output (`timestamp, mean_v, mean_i, mean_lux, energy_wh, n_ok, f05...f90`).
 - **Operation:** Fully autonomous 24-hour run using a 36-sample ring buffer (3-hour warmup) before triggering the SmallTCN inference.
 
-**Baselines evaluated:** Naive persistence, month×hour climatology, and the live physical node itself.
+**Baselines evaluated:** Naive persistence, month×hour climatology, and a live 24.6-hour physical node run.
 
 ## Status
 

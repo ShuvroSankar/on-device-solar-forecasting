@@ -247,7 +247,7 @@ def train(
     print(f"SmallTCN sMAPE (daylight only, actual > 1 Wh): {test_smape_daylight:.2f}%")
     print(f"SmallTCN sMAPE (all points, incl. night -- inflated, for reference only): {test_smape_all:.2f}%")
 
-    out_dir = os.path.expanduser("~/thesis/checkpoints")
+    out_dir = "checkpoints"
     os.makedirs(out_dir, exist_ok=True)
     ckpt_path = os.path.join(out_dir, "small_tcn_solar.pt")
     torch.save(
