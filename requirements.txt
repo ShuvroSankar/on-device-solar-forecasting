@@ -36,3 +36,5 @@ onnx==1.20.1
 onnx2tf==2.6.9
 granite-tsfm==0.3.9
 pyserial==3.5
+onnxruntime==1.26.0
+ai_edge_litert

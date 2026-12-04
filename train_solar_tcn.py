@@ -1,8 +1,7 @@
 """
 Training loop: SmallTCN on UKPV solar-forecasting windows.
 
-Same model (tcn_model.py, UNCHANGED) and same training/eval logic as
-train_tcn.py, but using solar_data_pipeline.py to load the pre-made
+Same model (tcn_model.py, UNCHANGED) using solar_data_pipeline.py to load the pre-made
 ./processed/{train,val,test} splits instead of one REFIT house CSV.
 
 Usage:

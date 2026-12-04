@@ -174,13 +174,13 @@ quant_debug_erf.py                       TF QuantizationDebugger run -- confirms
                                           failure is pervasive, not a single fixable node
 
 # TTM ESP32-C6 deployment investigation (see thesis_artifacts/ttm_esp32/)
-esp32_project/main/main_ttm.cpp                             TTM firmware: two-input handling, de-norm, timing loop
+main_ttm.cpp                             TTM firmware: two-input handling, de-norm, timing loop
 list_ttm_ops.py                          op-set audit for the TFLite graph
 prepare_esp32_deployment_ttm.py          model + test vector as C arrays for TTM firmware
 
 thesis_artifacts/ttm_esp32/              Full TTM-on-ESP32 investigation archive
   REPORT.md                                detailed technical write-up
-  esp32_project/main/main_ttm.cpp                             TTM firmware source
+  main_ttm.cpp                             TTM firmware source
   model_data.cc.snapshot                   TTM model as embedded C array (469,696 bytes)
   patched_kernels/                         all kernel modifications (7 files + resolver header)
   ttm_ge.log, ttm_steps.log, ttm_data.log  on-device boot traces with debug instrumentation
