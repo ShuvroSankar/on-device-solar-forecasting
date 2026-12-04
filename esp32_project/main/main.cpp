@@ -516,7 +516,7 @@ static void live_task(void *) {
             float hour_rad = (hour / 24.0f) * 2.0f * (float)M_PI;
             int doy = ti.tm_yday + 1;
             // CHECK: must match _doy_sin_cos() in solar_data_pipeline.py (365 vs 365.25).
-            float doy_rad = ((float)doy / 365.0f) * 2.0f * (float)M_PI;
+            float doy_rad = ((float)doy / 365.25f) * 2.0f * (float)M_PI;
 
             ring_buffer[buf_idx][0] = gen_norm;
             ring_buffer[buf_idx][1] = sinf(hour_rad);

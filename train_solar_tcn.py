@@ -274,7 +274,7 @@ if __name__ == "__main__":
     parser.add_argument("--test_dir", default="./processed/test")
     parser.add_argument("--context_length", type=int, default=DEFAULT_CONTEXT_LENGTH)
     parser.add_argument("--forecast_length", type=int, default=DEFAULT_FORECAST_LENGTH)
-    parser.add_argument("--stride", type=int, default=6)
+    parser.add_argument("--stride", type=int, default=24)
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--batch_size", type=int, default=256)
     args = parser.parse_args()

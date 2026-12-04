@@ -218,6 +218,6 @@ if __name__ == "__main__":
 
     split_dir = sys.argv[1] if len(sys.argv) > 1 else "./processed/train"
     site_data = load_solar_split(split_dir)
-    X, y = make_windows_multi_site(site_data)
+    X, y, cap = make_windows_multi_site(site_data)
     print(f"\nX shape: {X.shape}")
     print(f"y shape: {y.shape}")

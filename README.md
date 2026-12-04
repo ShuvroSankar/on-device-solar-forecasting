@@ -12,8 +12,8 @@ Full progress write-up: [`PROGRESS_REPORT.md`](PROGRESS_REPORT.md)
 
 ## Results (SmallTCN)
 
-Forecasting accuracy on the full test set (2024, 703 sites, 969,445 windows;
-naive-persistence MAE is 12.31 Wh). The fp32 column is the trained PyTorch model;
+Forecasting accuracy on the full test set (2024, 279 test sites (from a 703-site dataset), 969,445 windows;
+naive-persistence MAE is 12.31 Wh (train-split baseline used as MASE denominator). The fp32 column is the trained PyTorch model;
 the int8 column is the deployed TFLite model that actually runs on both MCUs.
 
 | Metric | SmallTCN fp32 | SmallTCN int8 (deployed) |
@@ -41,7 +41,7 @@ Deployment (int8, measured on hardware):
 |---|---|---|
 | Inference time | 18.2 ms | 97.7 ms |
 | Model weights (flash) | 40.7 KiB | 100 KiB model file embedded |
-| Working RAM | 16.4 KiB activations | 144 KiB arena (upper bound, see report) |
+| Working RAM | 16.4 KiB activations | 144.4 KiB arena (strict requirement for correctness, see report) |
 | Output vs reference | exact | exact |
 
 ## TTM: status
@@ -320,6 +320,6 @@ To validate the deployment outside of historical datasets, a complete live IoT n
 - [x] Physical IoT node built (ESP32-C6 + INA226 + VEML7700) with live 24-hour CSV logging
 - [ ] TTM model compression experiment (context=26 or reduced d_model) -- the obvious next step
       toward making TTM fit
-- [ ] MQTT network cost and live dashboard (physical node is logging; MQTT pipeline pending)
+- [ ] MQTT network cost and live dashboard (Node-RED dashboard built; final integration pending)
 - [ ] Repo cleanup: remove superseded/debug scripts (`export_quantize_tcn.py`,
       `export_quantize_tcn_v2.py`, `torch_to_tflite_tcn.py`, `*_debug.py`, `*.broken`)
