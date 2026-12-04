@@ -137,7 +137,7 @@ Our numbers:   per-horizon MAPE at the closest matching step, daylight-only
 CAVEATS for the reader:
 - Zhou et al.: single 20 kW rooftop site (Zhejiang, China), 7.5-min samples,
   3 years training / 2 years testing, MAPE averaged over 12 months of 2017-2018.
-- This work: 703 UK sites, 5-min samples, train 2018-2022, test 2024,
+- This work: 279 test sites, 5-min samples, train 2018-2022, test 2024,
   daylight-only (y_true > 1 Wh), MAPE over the full test set.
 - Different sites, different climates, different resolutions, different
   train/test windows. Directional comparison only, NOT an apples-to-apples

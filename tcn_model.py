@@ -56,7 +56,7 @@ class SmallTCN(nn.Module):
         Conv1D k=5 d=2  32 -> 32 channels
         Conv1D k=5 d=4  32 -> 64 channels
         Conv1D k=5 d=8  64 -> 64 channels
-        Global pooling over time -> Dense head -> forecast_length outputs
+        Last timestep over time -> Dense head -> forecast_length outputs
 
     Sized to comfortably fit STM32F446RE (512 KB flash, 128 KB RAM) even
     before quantization, and with wide margin after int8 quantization.

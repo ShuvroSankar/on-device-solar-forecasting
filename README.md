@@ -74,7 +74,7 @@ within a single `Invoke()` -- a lifetime-tracking bug triggered by TTM's 1600-te
 TTM fits only because the greedy planner's lifetime-based buffer reuse compresses the 2.9 MB
 worst-case footprint down to 160 KB.
 
-**Three quantization approaches were tried, all three ruled out:**
+**four quantization approaches were tried, all three ruled out:**
 
 - *Full int8* (`TFLITE_BUILTINS_INT8`) converts but crashes on 100% of 200 real test-split windows
   with `tflite/kernels/div.cc:242 data[i] != 0` at the same five DIV nodes, regardless of input
@@ -94,7 +94,7 @@ worst-case footprint down to 160 KB.
 **Conclusion:** TTM resists int8 quantization structurally (Erf/GELU dynamic range), is blocked by
 a TFLite converter limitation at int16x8 (Cast calibration), and -- even in float32 -- does not fit
 on the ESP32-C6 in its current form because the model requires the greedy memory planner (2.9 MB
-linear footprint vs. 512 KB SRAM) and that planner has a reproducible lifetime-tracking bug on TTM's
+linear footprint vs. 512 KB SRAM) and that planner has a suspected lifetime-tracking bug on TTM's
 1600-tensor graph. The finding is documented in `thesis_artifacts/ttm_esp32/` with the exact tensor
 pointers, arena size, register dump, and every kernel modification made during investigation.
 
@@ -135,7 +135,7 @@ preprocess_ukpv.py                       filter / clean / split the dataset (3 s
 data_pipeline.py                         REFIT pipeline + Normalizer (reused)
 solar_data_pipeline.py                   multi-site solar windowing, capacity loading
 tcn_model.py                             SmallTCN (configurable input channels)
-(removed legacy)                             original REFIT training (proxy baseline)
+                             original REFIT training (proxy baseline)
 train_solar_tcn.py                       solar training (current model)
 torch_to_tflite_tcn_manual_dilation.py   PyTorch -> Keras port, dilation rewritten as shifted
                                           1x1 convs, parity-checked -> int8 TFLite (final, SmallTCN)
@@ -272,7 +272,7 @@ not at inference). Confirmed via `debug/check_patch_mixer_shapes.py`. Fix: `dyna
 - TTM loads, allocates 160 KB / 245 KB arena, and executes the first ~8 ops cleanly.
 - The model then aborts inside `tflite-micro`'s greedy memory planner at the 3rd Gather node --
   same tensor pointers on the 1st and 3rd invocations, but a RISC-V store/AMO access fault on the
-  3rd. Reproducible lifetime-tracking bug triggered by TTM's 1600-tensor graph.
+  3rd. suspected lifetime-tracking bug triggered by TTM's 1600-tensor graph.
 - The linear planner (avoids the bug) needs **2.9 MB** of activation memory -- **5.7x** the
   ESP32-C6's 512 KB SRAM. TTM fits at all only because the greedy planner's lifetime-based
   buffer reuse compresses the 2.9 MB worst-case footprint down to 160 KB.

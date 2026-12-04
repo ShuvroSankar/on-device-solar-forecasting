@@ -248,7 +248,7 @@ MAPE %, daylight-only (y_true > 1 Wh). Persistence = last observed generation. C
       30.12 KiB RAM. SmallTCN is 2.3–2.8× faster on the same MCU; the two models make
       opposite choices on int8 quantization, each justified by starting footprint. TTM
       excluded since it does not run on-device.
-- [x] Accuracy comparison against the cited cloud-side PV forecasting results. First paper (Zhou et al. 2019) compared: SmallTCN fp32 MAPE at 5/15/30/60 min = 31.45 / 47.10 / 58.11 / 73.19% vs their 24.65 / 28.81 / 32.18 / 37.82%. Per-site breakdown across 276 test sites: median 28.45% at 5 min, best sites 23.2–24.2% (matching Zhou zero-shot). Long-horizon gap remains (best-site 60 min 55.38% vs Zhou 37.82%). Logs: `thesis_artifacts/smalltcn_per_horizon_mape_full.log`, `thesis_artifacts/smalltcn_per_site_mape.log`.
+- [x] Accuracy comparison against the cited cloud-side PV forecasting results. First paper (Zhou et al. 2019) compared: SmallTCN fp32 MAPE at 5/15/30/60 min = 31.45 / 47.10 / 58.11 / 73.19% vs their 24.65 / 28.81 / 32.18 / 37.82%. Per-site breakdown across 279 test sites: median 28.45% at 5 min, best sites 23.2–24.2% (matching Zhou zero-shot). Long-horizon gap remains (best-site 60 min 55.38% vs Zhou 37.82%). Logs: `thesis_artifacts/smalltcn_per_horizon_mape_full.log`, `thesis_artifacts/smalltcn_per_site_mape.log`.
 - [ ] *(Possible follow-up, not committed to timeline)* If TTM remains in scope: re-export with a shorter context length to shrink the ≈2.9 MB linear-planner requirement, or evaluate ESP32-S3 with PSRAM as a larger target. The S3 has an FPU per ESP-IDF's capability headers, which would also address the compute concern from §5.5. Neither attempted yet.
 - [ ] When the solar panel is available: sensor → MCU → MQTT → dashboard, plus network cost measurements.
 - [x] Adaptive updating (TEDA-RLS). Prototype built and validated on synthetic drift (+26% MAE), then evaluated on real residuals (site 16921). Residuals are white at 5-min and 30-min horizons (lag-1 rho = -0.015 and +0.066); no exploitable structure for an online corrector. Documented negative result in §5.7. Artifacts: `thesis_artifacts/teda_rls_prototype.py`, `thesis_artifacts/residuals_site16921.csv`.
@@ -285,4 +285,4 @@ thesis_artifacts/ttm_esp32/        # full on-device investigation archive: patch
                                     # boot logs, REPORT.md (detailed write-up of §5.6)
 ```
 
-The final SmallTCN int8 model is in `models/small_tcn_solar_manual_int8.tflite` (the deployed model on both boards). The TTM float32 model is in `exports/ttm_solar_quant/ttm_solar_float32_fallback.tflite` (verified by parity, not deployable on the ESP32-C6 -- see §5.6).
+The final SmallTCN int8 model is in `models/small_tcn_solar_manual_int8.tflite` (the deployed model on both boards). The TTM float32 model is in `exports/ttm_solar_tf/ttm_solar_float32.tflite` (verified by parity, not deployable on the ESP32-C6 -- see §5.6).
