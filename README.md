@@ -174,13 +174,13 @@ quant_debug_erf.py                       TF QuantizationDebugger run -- confirms
                                           failure is pervasive, not a single fixable node
 
 # TTM ESP32-C6 deployment investigation (see thesis_artifacts/ttm_esp32/)
-main_ttm.cpp                             TTM firmware: two-input handling, de-norm, timing loop
+esp32_project/main/main_ttm.cpp                             TTM firmware: two-input handling, de-norm, timing loop
 list_ttm_ops.py                          op-set audit for the TFLite graph
 prepare_esp32_deployment_ttm.py          model + test vector as C arrays for TTM firmware
 
 thesis_artifacts/ttm_esp32/              Full TTM-on-ESP32 investigation archive
   REPORT.md                                detailed technical write-up
-  main_ttm.cpp                             TTM firmware source
+  esp32_project/main/main_ttm.cpp                             TTM firmware source
   model_data.cc.snapshot                   TTM model as embedded C array (469,696 bytes)
   patched_kernels/                         all kernel modifications (7 files + resolver header)
   ttm_ge.log, ttm_steps.log, ttm_data.log  on-device boot traces with debug instrumentation
@@ -295,7 +295,7 @@ To validate the deployment outside of historical datasets, a complete live IoT n
 - **Sensors:** INA226 (I2C, 0.1Ω shunt) for solar voltage/current and VEML7700 for ambient lux.
 - **Pipeline:** 1 Hz sampling averaged into 5-minute wall-clock-aligned records.
 - **Synchronization:** Wi-Fi + SNTP for exact local time embedding (sine/cosine).
-- **Logging:** Continuous CSV serial output (`timestamp, mean_v, mean_i, mean_lux, energy_wh, n_ok, f05...f90`).
+- **Logging:** Continuous UDP CSV output (35 columns: timestamp, 5-min averages, n_ok, 18 forecasts, I2C error counters).
 - **Operation:** Fully autonomous 24-hour run using a 36-sample ring buffer (3-hour warmup) before triggering the SmallTCN inference.
 
 **Baselines evaluated:** Naive persistence, month×hour climatology, and a live 24.6-hour physical node run.

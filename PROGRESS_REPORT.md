@@ -28,7 +28,8 @@
 | Quantize + deploy TTM (Months 2–3) | 🟡 Fine-tuned, exported, converted, and attempted on hardware. Does not fit on ESP32-C6 (§5.5–5.6) — documented negative result, not pending work |
 | Hardware benchmark vs TinyHAR-Net (Month 4) | ✅ SmallTCN vs TinyHAR-Net compared on the same STM32F446RE; see §7 and `thesis_artifacts/hardware_comparison_tinyhar.md`. TTM excluded (does not run on-device) |
 | Accuracy comparison vs published cloud models (Month 4) | ✅ First paper compared (Zhou et al. 2019, single-site ALSTM); full per-horizon + per-site breakdown in §7. Broader comparison across more published works remains open. |
-| MQTT network cost + live dashboard (Month 5) | ⬜ Waiting on solar panel |
+| Live sensor node (24.6-hour run) | ✅ 0 missing records, live MASE 0.681 |
+| MQTT network cost + live dashboard (Month 5) | 🟡 Node-RED built; final integration pending |
 | Adaptive updating (TEDA-RLS) | ✅ Evaluated — negative result (§5.7): residuals white at both horizons (lag-1 rho ≤ 0.066), no exploitable drift |
 
 ---
@@ -241,7 +242,7 @@ MAPE %, daylight-only (y_true > 1 Wh). Persistence = last observed generation. C
 
 - [x] **Evaluate the int8 model on the full test set (MASE/MAE)** and compare with fp32. Done: int8 MASE 0.846 vs fp32 0.808 (+0.038, +4.7%). Full-test-set daylight cosine vs fp32: 0.971. See §5.3.
 - [x] ESP32 buffer-reuse ablation. Flipped `preserve_all_tensors` to `false` with arena unchanged. Result: buffer reuse reproduces the original 36-int8-unit output drift exactly — confirmed as the cause of the incorrect output. Arena shrinks from 147,836 B to 37,164 B with reuse enabled (−75%) but output is wrong. The 144 KiB used footprint (§5.1) is a confirmed requirement for correctness, not an upper bound. Log: `thesis_artifacts/smalltcn_esp32_ablation.log`.
-- [x] Fine-tune **TTM** on the solar data, compress it, and deploy it. Done: fine-tuned, exported, converted, and attempted on ESP32-C6 hardware. TTM does not fit — three quantization approaches ruled out, and the float32 model is blocked by the planner fault and the ≈2.9 MB linear footprint (§5.5–5.6). No further deployment work planned against TTM-on-ESP32-C6 unless scope changes.
+- [x] Fine-tune **TTM** on the solar data, compress it, and deploy it. Done: fine-tuned, exported, converted, and attempted on ESP32-C6 hardware. TTM does not fit — four quantization approaches ruled out, and the float32 model is blocked by the planner fault and the ≈2.9 MB linear footprint (§5.5–5.6). No further deployment work planned against TTM-on-ESP32-C6 unless scope changes.
 - [x] Hardware comparison table vs TinyHAR-Net (both on STM32F446RE). Full comparison in
       `thesis_artifacts/hardware_comparison_tinyhar.md`. SmallTCN: 40.7 KiB flash (int8),
       18.2 ms, 16.4 KiB RAM. TinyHAR-Net: 43.78–51.30 KiB flash (float32), 41.31–51.57 ms,
@@ -250,7 +251,7 @@ MAPE %, daylight-only (y_true > 1 Wh). Persistence = last observed generation. C
       excluded since it does not run on-device.
 - [x] Accuracy comparison against the cited cloud-side PV forecasting results. First paper (Zhou et al. 2019) compared: SmallTCN fp32 MAPE at 5/15/30/60 min = 31.45 / 47.10 / 58.11 / 73.19% vs their 24.65 / 28.81 / 32.18 / 37.82%. Per-site breakdown across 279 test sites: median 28.45% at 5 min, best sites 23.2–24.2% (matching Zhou zero-shot). Long-horizon gap remains (best-site 60 min 55.38% vs Zhou 37.82%). Logs: `thesis_artifacts/smalltcn_per_horizon_mape_full.log`, `thesis_artifacts/smalltcn_per_site_mape.log`.
 - [ ] *(Possible follow-up, not committed to timeline)* If TTM remains in scope: re-export with a shorter context length to shrink the ≈2.9 MB linear-planner requirement, or evaluate ESP32-S3 with PSRAM as a larger target. The S3 has an FPU per ESP-IDF's capability headers, which would also address the compute concern from §5.5. Neither attempted yet.
-- [ ] When the solar panel is available: sensor → MCU → MQTT → dashboard, plus network cost measurements.
+- [ ] Final MQTT integration and network cost measurements.
 - [x] Adaptive updating (TEDA-RLS). Prototype built and validated on synthetic drift (+26% MAE), then evaluated on real residuals (site 16921). Residuals are white at 5-min and 30-min horizons (lag-1 rho = -0.015 and +0.066); no exploitable structure for an online corrector. Documented negative result in §5.7. Artifacts: `thesis_artifacts/teda_rls_prototype.py`, `thesis_artifacts/residuals_site16921.csv`.
 
 ---
@@ -279,7 +280,7 @@ finetune_ttm.py                    # fine-tune TTM-R2 on solar data
 export_ttm_onnx.py                 # TTM -> ONNX, parity-checked (dynamo=True required)
 onnx_to_tf_ttm.py                  # ONNX -> TF SavedModel / float32 TFLite (onnx2tf)
 convert_int8_manual.py, convert_int16x8_or_fallback.py, convert_dynamic_range.py
-                                    # the three quantization attempts, all ruled out (see §5.5)
+                                    # the four quantization attempts, all ruled out (see §5.5)
 prepare_esp32_deployment_ttm.py    # TTM model + test vector as C arrays
 thesis_artifacts/ttm_esp32/        # full on-device investigation archive: patched kernels,
                                     # boot logs, REPORT.md (detailed write-up of §5.6)

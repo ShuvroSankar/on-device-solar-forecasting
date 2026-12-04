@@ -63,7 +63,7 @@ class SmallTCN(nn.Module):
 
     in_channels: number of features per timestep. Default 1 (raw value
     only, matches the original REFIT/load-data setup). The solar variant
-    uses in_channels=5 ([generation, sin(hour), cos(hour)]) -- note this
+    uses in_channels=5 ([generation, sin/cos hour, sin/cos day-of-year]) -- note this
     changes parameter count slightly (only the first conv layer's input
     dim grows), which should be reported explicitly in hardware benchmarks
     since it's a deliberate deviation from the original REFIT baseline.

@@ -81,7 +81,7 @@ plainly in the thesis:
 | After int8 PTQ | 12.38 KB (−72%) | 40.7 KB (−73%) |
 | Accuracy cost | −1.62 pp F1 (WISDM) | +0.038 MASE (+4.7%) |
 | Quantized version deployed? | **No** | **Yes** |
-| Stated reason | "further compression offers little practical benefit while degrading performance" | float32 would not fit alongside the runtime |
+| Stated reason | "further compression offers little practical benefit while degrading performance" | int8 was required for latency (18.2 ms vs 84.8 ms) and to bypass an ST Edge AI toolchain bug that left dilated convolutions in float32 |
 
 The same quantization trade is right or wrong depending on **starting
 footprint and application**. TinyHAR-Net already fits at float32 on a
